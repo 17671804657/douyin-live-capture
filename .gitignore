@@ -1,0 +1,16 @@
+# 开发工具（不在扩展包内）
+proto2js.py
+cdp_mini.py
+diagnose_user_fields.py
+proto_py/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 系统
+.DS_Store
+Thumbs.db

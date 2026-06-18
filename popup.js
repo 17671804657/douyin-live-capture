@@ -1,0 +1,619 @@
+/**
+ * popup.js v0.4.0 — 会话级实时分析面板
+ *
+ * 架构：通过 chrome.runtime.connect('popup') 与 background 建立 port，
+ * 实时接收采集消息。全部数据保存在内存，popup 关闭即清空。
+ *
+ * 功能：
+ *   - 弹幕流：实时显示 + 按等级屏蔽（仅隐藏显示，统计/导出仍含全量）
+ *   - 礼物流水：总览 / 分类 / 用户排行 / 时间趋势
+ *   - CSV 导出（UTF-8 BOM 防 Excel 中文乱码）
+ */
+'use strict';
+
+// ========== 全局状态 ==========
+
+const STORAGE_KEY = 'filterRules';
+const DANMU_DOM_LIMIT = 300;
+const GIFT_TAB_REFRESH_INTERVAL = 2000;  // 礼物各表 2s 重渲染（避免逐条刷表）
+
+// 屏蔽规则（仅作用于弹幕流的显示层）
+let filterRules = { userLevelMin: 0, fansLevelMin: 0 };
+
+// 内存数据：全量保存（含被屏蔽弹幕），统计与导出均基于全量
+let danmuList = [];        // {ts, nickname, uid, content, userLevel, fansLevel, fansClub, payGrade}
+let danmuHiddenCount = 0;  // 当前被屏蔽显示的条数（仅提示用）
+
+let giftStats = {
+  totalDiamond: 0,         // 累计钻石
+  totalGiftCount: 0,       // 累计礼物件数（= sum repeat_count）
+  giftSenders: new Set(),  // 送礼去重 uid 集合
+  byGift: new Map(),       // giftName -> { giftId, count, diamond }
+  byUser: new Map(),       // uid      -> { nickname, count, diamond }
+  byMinute: new Map(),     // minuteTs -> { count, diamond }
+};
+
+// UI 状态
+let paused = false;
+let activeTab = 'danmu';
+let portAlive = false;
+
+// 渲染节流
+let danmuRenderPending = false;
+let giftTableDirty = false;
+let giftTableTimer = null;
+
+// ========== DOM ==========
+
+const $ = (s) => document.querySelector(s);
+
+// ========== 工具函数 ==========
+
+function esc(s) {
+  if (s === null || s === undefined) return '';
+  const el = document.createElement('span');
+  el.textContent = String(s);
+  return el.innerHTML;
+}
+
+function p2(n) { return String(n).padStart(2, '0'); }
+
+function fmtTime(ts) {
+  const d = new Date(ts);
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`;
+}
+
+function fmtMinute(ts) {
+  const d = new Date(ts);
+  return `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
+function minuteKey(ts) {
+  return Math.floor(ts / 60000) * 60000;
+}
+
+/** 整数加千分位 */
+function fmtNum(n) {
+  return Number(n || 0).toLocaleString('en-US');
+}
+
+// ========== 屏蔽规则 ==========
+
+async function loadFilterRules() {
+  try {
+    const data = await chrome.storage.local.get(STORAGE_KEY);
+    const saved = data[STORAGE_KEY];
+    if (saved && typeof saved === 'object') {
+      filterRules.userLevelMin = Number(saved.userLevelMin) || 0;
+      filterRules.fansLevelMin = Number(saved.fansLevelMin) || 0;
+    }
+  } catch (e) {}
+  $('#filterUserLevel').value = filterRules.userLevelMin;
+  $('#filterFansLevel').value = filterRules.fansLevelMin;
+  updateFilterHint();
+}
+
+function saveFilterRules() {
+  try {
+    chrome.storage.local.set({ [STORAGE_KEY]: filterRules });
+  } catch (e) {}
+}
+
+function updateFilterHint() {
+  const u = filterRules.userLevelMin;
+  const f = filterRules.fansLevelMin;
+  const hint = $('#filterHint');
+  if (u === 0 && f === 0) {
+    hint.textContent = '（未屏蔽）';
+    hint.style.color = '#5e6a7e';
+  } else {
+    const parts = [];
+    if (u > 0) parts.push(`贵族<${u}`);
+    if (f > 0) parts.push(`粉丝牌<${f}`);
+    hint.textContent = `已屏蔽：${parts.join(' / ')}`;
+    hint.style.color = '#f5a623';
+  }
+}
+
+/** 判断单条弹幕是否通过屏蔽规则（仅显示层） */
+function passFilter(d) {
+  if (filterRules.userLevelMin > 0 && (d.userLevel || 0) < filterRules.userLevelMin) return false;
+  if (filterRules.fansLevelMin > 0 && (d.fansLevel || 0) < filterRules.fansLevelMin) return false;
+  return true;
+}
+
+// ========== 消息接收 ==========
+
+function handleMessage(envelope) {
+  // envelope 来自 background port，可能是 snapshot 或 delta
+  if (!envelope) return;
+
+  if (envelope.cmd === 'snapshot') {
+    // popup 打开（或重连）时收到历史快照：全量重建内存
+    const snap = envelope.snapshot;
+    if (envelope.error || !snap) {
+      setStatus(false, envelope.error || '无数据（请在直播间页面打开）');
+      return;
+    }
+    resetData();
+    for (const m of (snap.danmu || [])) applyChat(m);
+    for (const m of (snap.gifts || [])) applyGift(m);
+    setStatus(true);
+    rebuildDanmuView();
+    updateGiftOverview();
+    renderGiftTables();
+    return;
+  }
+
+  if (envelope.cmd === 'delta') {
+    if (paused) return;
+    const msg = envelope.msg;
+    if (!msg) return;
+    if (msg.type === 'chat') applyChat(msg);
+    else if (msg.type === 'gift') applyGift(msg);
+    return;
+  }
+}
+
+/** 清空 popup 内存（用于快照重建） */
+function resetData() {
+  danmuList.length = 0;
+  danmuHiddenCount = 0;
+  giftStats.totalDiamond = 0;
+  giftStats.totalGiftCount = 0;
+  giftStats.giftSenders.clear();
+  giftStats.byGift.clear();
+  giftStats.byUser.clear();
+  giftStats.byMinute.clear();
+  danmuRenderedIndex = 0;
+}
+
+function handleChat(msg) {
+  applyChat(msg);
+}
+
+function applyChat(msg) {
+  const d = msg.data || {};
+  const record = {
+    ts: msg.ts || Date.now(),
+    nickname: d.nickname || '',
+    uid: d.uid || 0,
+    content: d.content || '',
+    userLevel: d.userLevel || 0,
+    fansLevel: d.fansLevel || 0,
+    fansClub: d.fansClub || '',
+    payGrade: d.payGrade || '',
+  };
+  danmuList.push(record);
+
+  // 增量渲染（节流到 rAF）
+  scheduleDanmuRender();
+  updateDanmuCounters();
+}
+
+function handleGift(msg) {
+  applyGift(msg);
+}
+
+function applyGift(msg) {
+  const d = msg.data || {};
+  const count = Number(d.count) || 1;
+  const diamond = Number(d.diamond) || 0;
+  const diamondTotal = count * diamond;
+  const ts = msg.ts || Date.now();
+  const uid = d.uid || 0;
+  const nickname = d.nickname || '';
+  const giftName = d.giftName || `#${d.giftId || 0}`;
+
+  // 总览
+  giftStats.totalDiamond += diamondTotal;
+  giftStats.totalGiftCount += count;
+  if (uid) giftStats.giftSenders.add(uid);
+
+  // 按礼物
+  let g = giftStats.byGift.get(giftName);
+  if (!g) { g = { giftId: d.giftId || 0, count: 0, diamond: 0 }; giftStats.byGift.set(giftName, g); }
+  g.count += count;
+  g.diamond += diamondTotal;
+
+  // 按用户
+  let u = giftStats.byUser.get(uid);
+  if (!u) { u = { nickname, count: 0, diamond: 0 }; giftStats.byUser.set(uid, u); }
+  u.count += count;
+  u.diamond += diamondTotal;
+  if (nickname && !u.nickname) u.nickname = nickname;
+
+  // 按分钟
+  const mk = minuteKey(ts);
+  let m = giftStats.byMinute.get(mk);
+  if (!m) { m = { count: 0, diamond: 0 }; giftStats.byMinute.set(mk, m); }
+  m.count += count;
+  m.diamond += diamondTotal;
+
+  updateGiftOverview();
+  scheduleGiftTableRefresh();
+}
+
+// ========== 弹幕渲染 ==========
+
+function scheduleDanmuRender() {
+  if (danmuRenderPending) return;
+  danmuRenderPending = true;
+  requestAnimationFrame(() => {
+    danmuRenderPending = false;
+    flushDanmuRender();
+  });
+}
+
+// 增量渲染：每次只追加"尚未渲染过"的部分
+let danmuRenderedIndex = 0;
+
+function flushDanmuRender() {
+  // 仅在弹幕流标签可见时实际写 DOM，切回时重建
+  const list = $('#danmuList');
+  // 移除空状态占位
+  if (danmuList.length > 0 && list.querySelector('.empty-state')) {
+    list.innerHTML = '';
+  }
+
+  const frag = document.createDocumentFragment();
+  let appended = 0;
+  for (; danmuRenderedIndex < danmuList.length; danmuRenderedIndex++) {
+    const d = danmuList[danmuRenderedIndex];
+    if (!passFilter(d)) continue;  // 屏蔽：仅不入 DOM
+    frag.appendChild(renderDanmuItem(d));
+    appended++;
+  }
+  if (appended > 0) {
+    list.appendChild(frag);
+    while (list.children.length > DANMU_DOM_LIMIT) {
+      list.firstChild.remove();
+    }
+    list.scrollTop = list.scrollHeight;
+  }
+}
+
+function renderDanmuItem(d) {
+  const div = document.createElement('div');
+  div.className = 'danmu-item';
+
+  let tagsHtml = '';
+  if (d.userLevel) {
+    tagsHtml += `<span class="danmu-tag tag-level">贵${esc(d.userLevel)}</span>`;
+  }
+  if (d.fansClub && d.fansLevel) {
+    tagsHtml += `<span class="danmu-tag tag-fans">${esc(d.fansClub)}${esc(d.fansLevel)}</span>`;
+  } else if (d.fansLevel) {
+    tagsHtml += `<span class="danmu-tag tag-fans">Lv${esc(d.fansLevel)}</span>`;
+  }
+
+  const nick = esc(d.nickname || '匿名');
+  div.innerHTML =
+    `<span class="danmu-nick" title="${nick}">${nick}</span>` +
+    (tagsHtml ? `<span class="danmu-tags">${tagsHtml}</span>` : '') +
+    `<span class="danmu-content">${esc(d.content)}</span>` +
+    `<span class="danmu-time">${fmtTime(d.ts)}</span>`;
+  return div;
+}
+
+function updateDanmuCounters() {
+  // 计算被屏蔽数（仅显示提示，遍历代价低时直接重算可见/隐藏）
+  if (filterRules.userLevelMin === 0 && filterRules.fansLevelMin === 0) {
+    danmuHiddenCount = 0;
+  } else {
+    let hidden = 0;
+    for (const d of danmuList) if (!passFilter(d)) hidden++;
+    danmuHiddenCount = hidden;
+  }
+  $('#danmuCount').textContent = fmtNum(danmuList.length);
+  $('#danmuHidden').textContent = fmtNum(danmuHiddenCount);
+  $('#danmuShown').textContent = fmtNum(danmuList.length - danmuHiddenCount);
+}
+
+/** 规则变化时重建弹幕列表显示（只重建最近 DANMU_DOM_LIMIT 条，避免大数据卡顿） */
+function rebuildDanmuView() {
+  const list = $('#danmuList');
+  list.innerHTML = '';
+
+  // 从最近 LIMIT 条开始渲染，避免历史数据全量重建 DOM
+  const total = danmuList.length;
+  const startIdx = Math.max(0, total - DANMU_DOM_LIMIT);
+  danmuRenderedIndex = startIdx;  // 游标跳到显示窗口起点
+
+  const frag = document.createDocumentFragment();
+  let appended = 0;
+  for (let i = startIdx; i < total; i++) {
+    const d = danmuList[i];
+    if (!passFilter(d)) continue;  // 屏蔽：仅不入 DOM
+    frag.appendChild(renderDanmuItem(d));
+    appended++;
+  }
+  if (appended > 0) {
+    list.appendChild(frag);
+    list.scrollTop = list.scrollHeight;
+  } else if (total > 0) {
+    // 全部被屏蔽
+    list.innerHTML = '<div class="empty-state"><div class="empty-icon">🚫</div><div class="empty-text">当前屏蔽规则下无弹幕</div></div>';
+  }
+  updateDanmuCounters();
+}
+
+// ========== 礼物渲染 ==========
+
+function updateGiftOverview() {
+  $('#giftTotalDiamond').textContent = fmtNum(giftStats.totalDiamond);
+  $('#giftTotalCount').textContent = fmtNum(giftStats.totalGiftCount);
+  $('#giftSenders').textContent = fmtNum(giftStats.giftSenders.size);
+
+  // 总览区有数据时隐藏其 empty-state
+  const overviewEmpty = $('#pane-giftOverview .empty-state');
+  if (overviewEmpty) {
+    overviewEmpty.style.display = giftStats.totalGiftCount > 0 ? 'none' : '';
+  }
+}
+
+function scheduleGiftTableRefresh() {
+  giftTableDirty = true;
+  if (giftTableTimer) return;
+  giftTableTimer = setTimeout(() => {
+    giftTableTimer = null;
+    if (giftTableDirty) {
+      giftTableDirty = false;
+      renderGiftTables();
+    }
+  }, GIFT_TAB_REFRESH_INTERVAL);
+}
+
+function renderGiftTables() {
+  renderGiftByGift();
+  renderGiftByUser();
+  renderGiftByTime();
+}
+
+function renderGiftByGift() {
+  const tbody = $('#giftByGiftBody');
+  if (giftStats.byGift.size === 0) {
+    tbody.innerHTML = '<tr class="empty-row"><td colspan="4">暂无数据</td></tr>';
+    return;
+  }
+  const totalDiamond = giftStats.totalDiamond || 1;  // 防除零
+  const rows = [...giftStats.byGift.entries()]
+    .sort((a, b) => b[1].diamond - a[1].diamond);
+  tbody.innerHTML = rows.map(([name, g]) => {
+    const pct = (g.diamond / totalDiamond * 100).toFixed(1);
+    return `<tr>
+      <td class="text">${esc(name)}</td>
+      <td>${fmtNum(g.count)}</td>
+      <td class="diamond">${fmtNum(g.diamond)}</td>
+      <td>${pct}%</td>
+    </tr>`;
+  }).join('');
+}
+
+function renderGiftByUser() {
+  const tbody = $('#giftByUserBody');
+  if (giftStats.byUser.size === 0) {
+    tbody.innerHTML = '<tr class="empty-row"><td colspan="4">暂无数据</td></tr>';
+    return;
+  }
+  const rows = [...giftStats.byUser.values()]
+    .sort((a, b) => b.diamond - a.diamond);
+  tbody.innerHTML = rows.map((u, i) => `<tr>
+    <td>${i + 1}</td>
+    <td class="text">${esc(u.nickname || '匿名')}</td>
+    <td>${fmtNum(u.count)}</td>
+    <td class="diamond">${fmtNum(u.diamond)}</td>
+  </tr>`).join('');
+}
+
+function renderGiftByTime() {
+  const tbody = $('#giftByTimeBody');
+  if (giftStats.byMinute.size === 0) {
+    tbody.innerHTML = '<tr class="empty-row"><td colspan="3">暂无数据</td></tr>';
+    return;
+  }
+  const rows = [...giftStats.byMinute.entries()]
+    .sort((a, b) => a[0] - b[0]);
+  tbody.innerHTML = rows.map(([mk, m]) => `<tr>
+    <td class="text">${fmtMinute(mk)}</td>
+    <td>${fmtNum(m.count)}</td>
+    <td class="diamond">${fmtNum(m.diamond)}</td>
+  </tr>`).join('');
+}
+
+// ========== CSV 导出 ==========
+
+function csvCell(v) {
+  const s = String(v === null || v === undefined ? '' : v);
+  if (/[",\n\r]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+  return s;
+}
+
+function toCsv(rows) {
+  return '\uFEFF' + rows.map(r => r.map(csvCell).join(',')).join('\r\n');
+}
+
+function downloadCsv(filename, rows) {
+  const csv = toCsv(rows);
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function exportDanmu() {
+  const rows = [['时间', '昵称', 'UID', '贵族等级', '粉丝牌', '粉丝牌等级', '内容']];
+  for (const d of danmuList) {
+    rows.push([
+      fmtTime(d.ts), d.nickname, d.uid, d.userLevel,
+      d.fansClub, d.fansLevel, d.content,
+    ]);
+  }
+  downloadCsv(`弹幕记录-${stamp()}.csv`, rows);
+}
+
+function exportGiftOverview() {
+  const rows = [['指标', '数值']];
+  rows.push(['钻石总额', giftStats.totalDiamond]);
+  rows.push(['礼物件数', giftStats.totalGiftCount]);
+  rows.push(['送礼人数', giftStats.giftSenders.size]);
+  downloadCsv(`礼物总览-${stamp()}.csv`, rows);
+}
+
+function exportGiftByGift() {
+  const totalDiamond = giftStats.totalDiamond || 1;
+  const rows = [['礼物名', '件数', '钻石', '占比%']];
+  for (const [name, g] of [...giftStats.byGift.entries()].sort((a, b) => b[1].diamond - a[1].diamond)) {
+    rows.push([name, g.count, g.diamond, (g.diamond / totalDiamond * 100).toFixed(1)]);
+  }
+  downloadCsv(`礼物分类-${stamp()}.csv`, rows);
+}
+
+function exportGiftByUser() {
+  const rows = [['排名', '昵称', 'UID', '件数', '钻石']];
+  [...giftStats.byUser.entries()]
+    .sort((a, b) => b[1].diamond - a[1].diamond)
+    .forEach(([uid, u], i) => rows.push([i + 1, u.nickname, uid, u.count, u.diamond]));
+  downloadCsv(`送礼排行-${stamp()}.csv`, rows);
+}
+
+function exportGiftByTime() {
+  const rows = [['时间', '件数', '钻石']];
+  for (const [mk, m] of [...giftStats.byMinute.entries()].sort((a, b) => a[0] - b[0])) {
+    rows.push([fmtMinute(mk), m.count, m.diamond]);
+  }
+  downloadCsv(`礼物趋势-${stamp()}.csv`, rows);
+}
+
+function stamp() {
+  const d = new Date();
+  return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}`;
+}
+
+// ========== 标签页切换 ==========
+
+const TAB_LABEL = {
+  danmu: '弹幕流',
+  giftOverview: '礼物总览',
+  giftByGift: '礼物分类',
+  giftByUser: '用户排行',
+  giftByTime: '时间趋势',
+};
+
+function switchTab(tab) {
+  activeTab = tab;
+  document.querySelectorAll('.tab').forEach(t => {
+    t.classList.toggle('active', t.dataset.tab === tab);
+  });
+  document.querySelectorAll('.tab-pane').forEach(p => {
+    p.classList.toggle('active', p.id === `pane-${tab}`);
+  });
+  $('#tabHint').textContent = `当前：${TAB_LABEL[tab]}`;
+
+  // 切到礼物表时立即刷新一次
+  if (tab !== 'danmu') renderGiftTables();
+  // 切回弹幕流时若有未渲染增量则补渲
+  if (tab === 'danmu') flushDanmuRender();
+}
+
+// ========== port 连接 ==========
+
+let port = null;
+
+async function connectPort() {
+  // 找到当前激活的直播间标签页
+  let liveTab = null;
+  try {
+    const tabs = await chrome.tabs.query({ active: false });
+    const all = await chrome.tabs.query({});
+    liveTab = all.find(t => t.url && /live\.douyin\.com\/\d+/.test(t.url));
+  } catch (e) {}
+
+  port = chrome.runtime.connect({ name: 'popup' });
+  port.onMessage.addListener(handleMessage);
+  port.onDisconnect.addListener(() => {
+    portAlive = false;
+    setStatus(false, '重连中...');
+    // SW 可能被回收，1.5s 后尝试重连（会重新拉快照）
+    setTimeout(connectPort, 1500);
+  });
+  portAlive = true;
+
+  // 告知 background 订阅，并附上 tabId 以便其向 bridge 拉快照
+  if (liveTab && liveTab.id != null) {
+    port.postMessage({ cmd: 'subscribe', tabId: liveTab.id });
+    setStatus(true, '已连接');
+  } else {
+    setStatus(false, '未找到直播间页面');
+  }
+}
+
+function setStatus(online, text) {
+  const dot = $('#statusDot');
+  const txt = $('#statusText');
+  if (online) {
+    dot.className = 'dot dot-live';
+    txt.textContent = text || '已连接';
+  } else {
+    dot.className = 'dot dot-offline';
+    txt.textContent = text || '未连接';
+  }
+}
+
+// ========== 事件绑定 ==========
+
+// 屏蔽规则（防抖：连续输入时只在停顿后重建一次，避免大量弹幕时卡顿）
+let filterDebounce = null;
+function onFilterChange() {
+  clearTimeout(filterDebounce);
+  filterDebounce = setTimeout(rebuildDanmuView, 200);
+}
+
+$('#filterUserLevel').addEventListener('input', (e) => {
+  filterRules.userLevelMin = Math.max(0, Number(e.target.value) || 0);
+  saveFilterRules();
+  updateFilterHint();
+  onFilterChange();
+});
+
+$('#filterFansLevel').addEventListener('input', (e) => {
+  filterRules.fansLevelMin = Math.max(0, Number(e.target.value) || 0);
+  saveFilterRules();
+  updateFilterHint();
+  onFilterChange();
+});
+
+// 标签页
+document.querySelectorAll('.tab').forEach(t => {
+  t.addEventListener('click', () => switchTab(t.dataset.tab));
+});
+
+// 暂停/恢复
+$('#btnPause').addEventListener('click', () => {
+  paused = !paused;
+  const btn = $('#btnPause');
+  btn.textContent = paused ? '▶ 已暂停' : '⏯ 继续';
+  btn.classList.toggle('paused', paused);
+});
+
+// 导出（按当前标签分发）
+$('#btnExport').addEventListener('click', () => {
+  switch (activeTab) {
+    case 'danmu':       exportDanmu(); break;
+    case 'giftOverview':exportGiftOverview();break;
+    case 'giftByGift':  exportGiftByGift();break;
+    case 'giftByUser':  exportGiftByUser();break;
+    case 'giftByTime':  exportGiftByTime();break;
+  }
+});
+
+// ========== 启动 ==========
+
+(async function init() {
+  await loadFilterRules();
+  switchTab('danmu');
+  connectPort();
+})();

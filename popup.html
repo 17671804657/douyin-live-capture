@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=480,initial-scale=1">
+  <title>抖音直播捕获</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+
+  <!-- 顶部状态栏 -->
+  <div id="header">
+    <h1>🎥 抖音直播捕获</h1>
+    <div id="headerStatus">
+      <span id="statusDot" class="dot dot-offline"></span>
+      <span id="statusText">等待连接</span>
+    </div>
+  </div>
+
+  <!-- 屏蔽规则区 -->
+  <div id="filterBar">
+    <span class="filter-label">屏蔽显示</span>
+    <label class="filter-item">
+      贵族等级 ≥
+      <input id="filterUserLevel" type="number" min="0" max="999" value="0">
+    </label>
+    <label class="filter-item">
+      粉丝牌等级 ≥
+      <input id="filterFansLevel" type="number" min="0" max="999" value="0">
+    </label>
+    <span class="filter-hint" id="filterHint"></span>
+  </div>
+
+  <!-- 标签页 -->
+  <div id="tabs">
+    <div class="tab active" data-tab="danmu">弹幕流</div>
+    <div class="tab" data-tab="giftOverview">礼物总览</div>
+    <div class="tab" data-tab="giftByGift">礼物分类</div>
+    <div class="tab" data-tab="giftByUser">用户排行</div>
+    <div class="tab" data-tab="giftByTime">时间趋势</div>
+  </div>
+
+  <!-- 工具栏 -->
+  <div id="toolbar">
+    <button id="btnPause" class="tool-btn" title="暂停/恢复">⏯ 继续</button>
+    <button id="btnExport" class="tool-btn" title="导出当前视图为 CSV">📥 导出 CSV</button>
+    <span class="tool-spacer"></span>
+    <span id="tabHint" class="tool-hint"></span>
+  </div>
+
+  <!-- 内容区 -->
+  <div id="content">
+
+    <!-- 弹幕流 -->
+    <div class="tab-pane active" id="pane-danmu">
+      <div id="danmuStats" class="inline-stats">
+        <span>弹幕 <b id="danmuCount">0</b></span>
+        <span>显示 <b id="danmuShown">0</b></span>
+        <span>屏蔽 <b id="danmuHidden">0</b></span>
+      </div>
+      <div id="danmuList">
+        <div class="empty-state">
+          <div class="empty-icon">💬</div>
+          <div class="empty-text">等待弹幕...</div>
+          <div class="empty-hint">进入抖音直播间开始捕获</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 礼物总览 -->
+    <div class="tab-pane" id="pane-giftOverview">
+      <div class="stat-cards">
+        <div class="stat-card">
+          <div class="stat-card-val" id="giftTotalDiamond">0</div>
+          <div class="stat-card-label">钻石总额</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-card-val" id="giftTotalCount">0</div>
+          <div class="stat-card-label">礼物件数</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-card-val" id="giftSenders">0</div>
+          <div class="stat-card-label">送礼人数</div>
+        </div>
+      </div>
+      <div class="empty-state inline">
+        <div class="empty-icon">🎁</div>
+        <div class="empty-text">暂无礼物数据</div>
+      </div>
+    </div>
+
+    <!-- 礼物分类 -->
+    <div class="tab-pane" id="pane-giftByGift">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>礼物名</th><th>件数</th><th>钻石</th><th>占比</th></tr>
+          </thead>
+          <tbody id="giftByGiftBody">
+            <tr class="empty-row"><td colspan="4">暂无数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 用户排行 -->
+    <div class="tab-pane" id="pane-giftByUser">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>#</th><th>昵称</th><th>件数</th><th>钻石</th></tr>
+          </thead>
+          <tbody id="giftByUserBody">
+            <tr class="empty-row"><td colspan="4">暂无数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- 时间趋势 -->
+    <div class="tab-pane" id="pane-giftByTime">
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>时间</th><th>件数</th><th>钻石</th></tr>
+          </thead>
+          <tbody id="giftByTimeBody">
+            <tr class="empty-row"><td colspan="3">暂无数据</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

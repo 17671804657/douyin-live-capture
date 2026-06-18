@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <rect width="128" height="128" rx="24" fill="#1a1a2e"/>
+  <circle cx="64" cy="50" r="16" fill="none" stroke="#ff0050" stroke-width="4"/>
+  <path d="M64 66 L64 90" stroke="#ff0050" stroke-width="4" stroke-linecap="round"/>
+  <path d="M48 76 L80 76" stroke="#ff0050" stroke-width="4" stroke-linecap="round"/>
+  <text x="64" y="112" text-anchor="middle" font-size="14" fill="#fff" font-family="sans-serif">LIVE</text>
+</svg>
