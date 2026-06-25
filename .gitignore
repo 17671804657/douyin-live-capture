@@ -14,3 +14,9 @@ proto_py/
 # 系统
 .DS_Store
 Thumbs.db
+
+# 优化笔记（内部文档，不上传）
+OPTIMIZATION.md
+
+# WorkBuddy 工作区记忆
+.workbuddy/

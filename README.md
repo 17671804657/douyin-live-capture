@@ -1,6 +1,6 @@
 # douyin-live-capture
 
-> 抖音直播间实时数据捕获浏览器扩展 · v0.3.0
+> 抖音直播间实时数据捕获浏览器扩展 · v0.3.1
 
 ---
 
@@ -8,129 +8,183 @@
 
 ### 1.1 项目目标
 
-为数据分析人员、运营团队及开发者提供**零配置、零签名**的抖音直播间实时数据采集能力。安装扩展后，打开直播间即自动捕获弹幕、礼物、进出、点赞等完整互动数据，持久化存储于浏览器 IndexedDB，并支持实时可视化面板查看与 JSON 导出。
+为数据分析人员、运营团队及开发者提供**零配置、零签名**的抖音直播间实时数据采集能力。安装扩展后，打开直播间即自动捕获弹幕、礼物等互动数据，数据在浏览器会话内存中实时流转，并通过弹出面板进行实时查看与 CSV 导出。
 
 ### 1.2 核心指标
 
-| 指标 | 目标值 | 当前状态 |
-|------|--------|---------|
-| 消息类型覆盖 | ≥ 8 种 | ✅ 10 种 |
-| Proto 解析准确率 | 100% | ✅ 已验证 |
-| 数据丢失容忍 | ≤ 200ms | ✅ 批量缓冲 200ms |
-| 单房间存储上限 | 50,000 条 | ✅ 自动策略 |
-| 外部依赖 | 0 | ✅ 零依赖 |
-| 安装步骤 | ≤ 3 步 | ✅ 加载即用 |
+| 指标 | 当前状态 |
+|------|---------|
+| 消息解析类型 | 8 种（弹幕/礼物/进出/点赞/关注/统计/控制/粉丝牌） |
+| 会话存储类型 | 2 种（弹幕 + 礼物，各上限 3000 条 FIFO） |
+| 外部依赖 | 0 |
+| 数据存储方式 | 页面会话内存（非 IndexedDB） |
+| 安装步骤 | 3 步加载即用 |
 
 ### 1.3 适用场景
 
-- 直播间弹幕情绪分析 / 舆情监控
+- 直播间弹幕实时观察与记录
 - 主播礼物收入统计与排行
-- 观众行为分析（进出频率、活跃时段）
-- 自动化运营告警（下播通知、人气峰值）
-- 直播间 AB 测试数据采集
+- 直播间互动数据分析（弹幕量、礼物流水）
+- 运营复盘（CSV 导出后续处理）
 
 ---
 
-## 二、交付物清单
+## 二、快速使用
 
-### 2.1 浏览器扩展
+### 2.1 安装
 
-| 文件 | 职责 | 规模 |
+1. 打开 `edge://extensions/`（Chrome 使用 `chrome://extensions/`）
+2. 开启右上角「开发人员模式」
+3. 点击「加载解压缩的扩展」，选择 `douyin-live-capture` 目录
+4. 确认扩展图标出现在浏览器工具栏
+
+### 2.2 开始采集
+
+1. 在浏览器中登录 [抖音直播](https://live.douyin.com/)
+2. 打开任意正在直播的直播间页面（URL 格式：`live.douyin.com/{房间号}`）
+3. 扩展自动开始采集，无需任何额外操作
+
+### 2.3 查看数据
+
+1. 点击工具栏的扩展图标，打开弹出面板
+2. 面板自动连接当前直播间页面，实时显示采集数据
+3. 面板包含 5 个标签页：
+
+| 标签页 | 内容 |
+|--------|------|
+| 弹幕流 | 实时弹幕列表，含昵称、贵族等级、粉丝牌、内容、时间 |
+| 礼物总览 | 钻石总额、礼物件数、送礼人数 |
+| 礼物分类 | 按礼物名统计件数、钻石、占比 |
+| 用户排行 | 按送礼用户统计件数、钻石，降序排列 |
+| 时间趋势 | 按分钟统计礼物件数与钻石 |
+
+### 2.4 导出数据
+
+- 点击工具栏「📥 导出 CSV」按钮
+- 导出内容随当前标签页变化：弹幕流导出弹幕记录，礼物标签页导出对应礼物报表
+- CSV 文件带 UTF-8 BOM，可直接用 Excel 打开无乱码
+
+### 2.5 屏蔽规则
+
+- 在面板顶部「屏蔽显示」区域设置贵族等级 / 粉丝牌等级下限
+- 低于阈值的弹幕在列表中隐藏（统计和导出仍包含全量数据）
+- 规则自动保存到 `chrome.storage.local`，下次打开面板自动恢复
+
+### 2.6 注意事项
+
+- **必须先登录抖音**，未登录状态下无法捕获数据
+- **必须进入正在直播的房间**，未开播的页面无数据
+- 数据存储在页面会话内存中：**关闭/刷新直播页会清空数据**，开关弹出面板不影响
+- 弹出面板需在直播页打开的状态下使用，面板会自动查找直播间标签页并连接
+
+---
+
+## 三、交付物清单
+
+### 3.1 浏览器扩展
+
+| 文件 | 职责 | 行数 |
 |------|------|------|
-| `manifest.json` | MV3 扩展配置清单 | 35 行 |
-| `content.js` | 主世界注入 · 三通道劫持 · 消息解析 | 260 行 |
-| `bridge.js` | 跨安全域桥接 | 19 行 |
-| `background.js` | 数据持久化 · 查询 API · 自动清理 | 278 行 |
-| `proto_decoder.js` | Protobuf 零依赖解码器（生成） | 2,689 行 |
-| `popup.html` | 可视化面板结构 | 57 行 |
-| `popup.css` | 面板样式 | 210 行 |
-| `popup.js` | 面板逻辑 · 轮询 · 渲染 · 统计 | 240 行 |
+| `manifest.json` | MV3 扩展配置清单 | 34 行 |
+| `content.js` | MAIN world 注入 · WebSocket/XHR/Fetch 劫持 · 消息解析 | 413 行 |
+| `bridge.js` | ISOLATED world 桥接 · 会话存储池 | 78 行 |
+| `background.js` | Service Worker · 纯中转层（popup ↔ bridge） | 63 行 |
+| `proto_decoder.js` | Protobuf 零依赖解码器（自动生成） | ~2700 行 |
+| `popup.html` | 可视化面板结构 | 138 行 |
+| `popup.css` | 面板样式（深色主题） | 391 行 |
+| `popup.js` | 面板逻辑 · 实时接收 · 渲染 · 统计 · CSV 导出 | 619 行 |
 | `icons/icon.svg` | 扩展图标 | — |
 
-### 2.2 开发工具（不在扩展包内）
-
-| 文件 | 用途 |
-|------|------|
-| `proto2js.py` | Proto schema → JS 解码器代码生成 |
-| `cdp_mini.py` | Chrome DevTools Protocol 远程调试 |
-| `diagnose_user_fields.py` | Proto 字段诊断工具 |
-| `proto_py/` | Python protobuf 编译产物（消息定义） |
-
-### 2.3 文档
+### 3.2 文档
 
 | 文件 | 面向角色 |
 |------|---------|
 | `README.md`（本文件） | 项目成员、技术评审 |
-| `.workbuddy/memory/MEMORY.md` | 核心设计与决策记录 |
+| `OPTIMIZATION.md` | 开发者（优化计划与已知问题） |
 
 ---
 
-## 三、系统架构
+## 四、系统架构
 
-### 3.1 架构概览
+### 4.1 架构概览
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
 │                        数据采集层                              │
 │  ┌─────────────────────────────────────────────────────────┐ │
 │  │  content.js (MAIN world)                                │ │
-│  │  ├─ WebSocket Hook  ─── 劫持 addEventListener('message') │ │
-│  │  ├─ XHR Hook        ─── 劫持 XMLHttpRequest.send()      │ │
-│  │  ├─ Fetch Hook      ─── 劫持 window.fetch()             │ │
-│  │  └─ Proto Parser    ─── 10 类消息解码 + 标准化输出        │ │
+│  │  ├─ WebSocket Hook  ─── 原型链劫持 addEventListener     │ │
+│  │  │                      + onmessage setter              │ │
+│  │  ├─ XHR Hook       ─── 原型链劫持 open/send             │ │
+│  │  ├─ Fetch Hook     ─── 劫持 window.fetch                │ │
+│  │  └─ Proto Parser   ─── 8 类消息解码 + 标准化输出          │ │
 │  └──────────────────────┬──────────────────────────────────┘ │
 │                         │ window.postMessage                  │
 │  ┌──────────────────────┴──────────────────────────────────┐ │
 │  │  bridge.js (ISOLATED world)                             │ │
-│  │  └─ 跨域消息转发 → chrome.runtime.sendMessage            │ │
+│  │  ├─ 会话存储池  ─── 弹幕/礼物各 3000 条上限 (FIFO)        │ │
+│  │  └─ 实时增量转发 ─── chrome.runtime.sendMessage          │ │
 │  └──────────────────────┬──────────────────────────────────┘ │
 └─────────────────────────┼────────────────────────────────────┘
                           │
 ┌─────────────────────────┼────────────────────────────────────┐
-│                        数据持久层                              │
+│                        中转层                                  │
 │  ┌──────────────────────┴──────────────────────────────────┐ │
 │  │  background.js (Service Worker)                         │ │
-│  │  ├─ 批量写缓冲 (200ms)  ─── IndexedDB                    │ │
-│  │  ├─ 容量控制          ─── 每房间 ≤ 50,000 条               │ │
-│  │  ├─ 查询接口          ─── getMessages / getRooms / ...  │ │
-│  │  └─ 房间元数据        ─── 消息数 / 更新时间 / 状态         │ │
+│  │  ├─ popup 连接时 → 向 bridge 拉取快照 → 回传 popup       │ │
+│  │  └─ bridge 增量消息 → 转发给在线的 popup port            │ │
 │  └──────────────────────┬──────────────────────────────────┘ │
 └─────────────────────────┼────────────────────────────────────┘
-                          │
+                          │ chrome.runtime.connect (port)
 ┌─────────────────────────┼────────────────────────────────────┐
 │                        数据展示层                              │
 │  ┌──────────────────────┴──────────────────────────────────┐ │
 │  │  popup.js + popup.html + popup.css                      │ │
-│  │  ├─ 1.2s 轮询          ─── 增量渲染                       │ │
-│  │  ├─ 统计面板          ─── 总量 / 速率 / 用户数 / 礼物数    │ │
-│  │  ├─ 筛选器            ─── 类型 + 关键词                   │ │
-│  │  └─ 操作              ─── 暂停 / 导出 / 清空              │ │
+│  │  ├─ port 实时接收   ─── snapshot（全量）+ delta（增量）   │ │
+│  │  ├─ 弹幕流渲染      ─── rAF 节流，DOM 上限 300 节点       │ │
+│  │  ├─ 礼物统计        ─── 总览/分类/用户排行/时间趋势       │ │
+│  │  ├─ 屏蔽规则        ─── 贵族等级 + 粉丝牌等级             │ │
+│  │  └─ CSV 导出        ─── 按当前标签页分发                 │ │
 │  └─────────────────────────────────────────────────────────┘ │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-### 3.2 数据通道对比
+### 4.2 数据通道
 
-项目同时劫持三条传输通道，确保覆盖不同页面版本和数据场景：
+项目同时劫持三条传输通道，确保覆盖不同页面版本：
 
-| 通道 | 协议 | URL 模式 | 传输格式 | 触发频率 |
-|------|------|---------|---------|---------|
-| WebSocket | WSS | `webcast5-ws-*-lf.douyin.com` | PushFrame → gzip → Response | 实时推送 |
-| XHR 长轮询 | HTTPS | `GET /webcast/im/fetch/` | Response (protobuf) | ~5s 间隔 |
-| Fetch 长轮询 | HTTPS | `GET /webcast/im/fetch/` | Response (protobuf) | ~5s 间隔 |
+| 通道 | 协议 | URL 模式 | 传输格式 | 说明 |
+|------|------|---------|---------|------|
+| WebSocket | WSS | `webcast5-ws-*-lf.douyin.com` | PushFrame → gzip → Response | 主通道，实时推送 |
+| XHR | HTTPS | `GET /webcast/im/fetch/` | Response (protobuf) | 辅助通道，被动读取 |
+| Fetch | HTTPS | `GET /webcast/im/fetch/` | Response (protobuf) | 辅助通道，clone 响应 |
 
-> **设计说明**：WebSocket 为主通道（低延迟实时推送），HTTP 长轮询为辅助通道（补拉和容错）。三条通道独立劫持、互不干扰，任一通道有数据即处理，通过消息 ID 去重。
+> WebSocket 为主通道（低延迟实时推送），XHR/Fetch 为辅助通道。三条通道独立劫持，仅处理 `webcast/im/` 路径的请求，不影响页面其他请求（登录、视频流等）。
 
-### 3.3 技术选型：为什么是浏览器扩展
+### 4.3 数据生命周期
 
-| 方案 | 签名复杂度 | 登录态管理 | 设备指纹 | 风控风险 | 结论 |
-|------|----------|----------|---------|---------|------|
-| 独立客户端（如 douyinLive） | 需自研 SM3+RC4+goja JS引擎 | 需手动配置 Cookie | 需模拟 | 高（DEVICE_BLOCKED） | 工程量大、维护成本高 |
-| **浏览器扩展（本项目）** | **无需签名** | **自动继承** | **真实浏览器** | **无** | 工程最优解 |
+```
+采集流程:
+  content.js 解析消息 → postMessage → bridge.js
+                                        ├─ chat/gift 存入会话内存（FIFO 3000 条）
+                                        └─ chrome.runtime.sendMessage(delta) → background
+                                                                                ↓
+                                                                         popup port（在线时转发）
+                                                                                ↓
+                                                                         popup.js 实时渲染
 
-**核心理由**：浏览器页面本身已持有抖音服务器认可的完整鉴权信息（ttwid Cookie、设备指纹、签名参数），且 WebSocket 连接已通过验证并稳定运行。直接劫持页面内的现成连接，是在当前约束下的最优路径。
+popup 打开/重连:
+  popup → background(subscribe, tabId) → bridge(getSnapshot) → 返回全量快照
+                                                                      ↓
+                                                              popup 重建内存 + 后续接收 delta
+```
 
-### 3.4 安全域隔离机制
+**关键特性**：
+- popup 关闭/重开不丢数据（数据在 bridge 跟随页面存活）
+- 直播页刷新/关闭会清空数据（会话内存模式）
+- Service Worker 被回收后，popup 会自动重连并重新拉取快照
+
+### 4.4 安全域隔离机制
 
 Chrome MV3 的 `content_scripts` 支持两种注入模式：
 
@@ -158,121 +212,98 @@ Chrome MV3 的 `content_scripts` 支持两种注入模式：
 │  └───────────│───────────────────────┘  │
 └──────────────│──────────────────────────┘
                ↓
-        Service Worker
+        Service Worker (background.js)
+               ↓
+        popup.js (扩展弹出面板)
 ```
+
+### 4.5 技术选型：为什么是浏览器扩展
+
+| 方案 | 签名复杂度 | 登录态管理 | 设备指纹 | 风控风险 |
+|------|----------|----------|---------|---------|
+| 独立客户端（如 douyinLive） | 需自研签名引擎 | 需手动配置 Cookie | 需模拟 | 高 |
+| **浏览器扩展（本项目）** | **无需签名** | **自动继承** | **真实浏览器** | **低** |
+
+浏览器页面本身已持有抖音服务器认可的完整鉴权信息，直接劫持页面内的现成连接即可获取数据。
 
 ---
 
-## 四、数据协议
+## 五、数据协议
 
-### 4.1 标准化消息格式
+### 5.1 消息解析类型
 
-所有采集到的消息统一为以下结构：
-
-```typescript
-interface Message {
-  roomId:  string;       // 直播间 ID
-  type:    MessageType;  // 消息分类
-  data:    object;       // 业务数据（按 type 变化）
-  _id:     string;       // 去重 ID（格式: "前缀-序号-时间戳"）
-  ts:      number;       // 采集时间（Unix 毫秒）
-}
-```
-
-### 4.2 消息类型矩阵
+content.js 支持解析以下 8 种消息类型：
 
 | type | 对应 Proto 方法 | 触发场景 | 关键字段 |
 |------|----------------|---------|---------|
-| `chat` | WebcastChatMessage | 用户发送弹幕 | content, nickname, uid, userLevel, fansClub, fansLevel |
+| `chat` | WebcastChatMessage | 用户发送弹幕 | content, nickname, uid, userLevel, fansClub, fansLevel, payGrade |
 | `gift` | WebcastGiftMessage | 用户赠送礼物 | giftName, giftId, count, combo, diamond, fanTicket |
 | `member` | WebcastMemberMessage | 用户进入/离开 | nickname, uid, action(enter/leave) |
-| `like` | WebcastLikeMessage | 用户点赞 | count, total |
+| `like` | WebcastLikeMessage | 用户点赞 | count, total, nickname |
 | `social` | WebcastSocialMessage | 关注/分享 | nickname, uid, action(follow/share) |
 | `stats` | WebcastRoomStatsMessage | 房间统计更新 | displayShort, displayLong, total |
 | `control` | WebcastControlMessage | 服务端控制指令 | action（3=下播） |
 | `fansclub` | WebcastFansclubMessage | 粉丝牌变更 | raw_method |
-| `error` | — | 解析异常 | error, method |
 
-### 4.3 用户信息字段映射
+> **注意**：当前 bridge.js 会话存储池仅持久保存 `chat` 和 `gift` 两种类型。其他类型（member/like/social/stats/control/fansclub）会实时转发给 background，但 popup.js 目前仅处理 chat 和 gift。
 
-| 业务含义 | 错误路径 | 正确路径 | Proto 链 |
-|---------|---------|---------|---------|
-| 用户等级 | ~~`User.level` (废弃)~~ | `User.pay_grade.level` | field 23 → PayGrade → field 6 |
-| 贵族名称 | — | `User.pay_grade.name` | field 23 → PayGrade → field 3 |
-| 粉丝牌名称 | — | `User.fans_club.data.club_name` | field 24 → FansClub → field 1 → FansClubData → field 1 |
-| 粉丝牌等级 | — | `User.fans_club.data.level` | field 24 → FansClub → field 1 → FansClubData → field 2 |
+### 5.2 标准化消息格式
 
-> **注意**：XHR 长轮询响应中，`pay_grade.name` 和 `club_name` 通常为**空字符串**。WebSocket 实时推送中才有完整值。这不是 bug，是抖音 API 层面的数据裁剪策略。
-
-### 4.4 IndexedDB 存储模型
-
-```sql
--- messages 表
-CREATE TABLE messages (
-  id      INTEGER PRIMARY KEY AUTOINCREMENT,
-  roomId  TEXT    NOT NULL,
-  type    TEXT    NOT NULL,   -- chat | gift | member | like | social | stats | control
-  data    TEXT    NOT NULL,   -- JSON 序列化的业务数据
-  ts      INTEGER NOT NULL    -- Unix 毫秒时间戳
-);
-CREATE INDEX idx_roomId      ON messages(roomId);
-CREATE INDEX idx_type        ON messages(type);
-CREATE INDEX idx_ts          ON messages(ts);
-CREATE INDEX idx_roomId_type ON messages(roomId, type);
-
--- rooms 表
-CREATE TABLE rooms (
-  roomId     TEXT    PRIMARY KEY,
-  msgCount   INTEGER NOT NULL DEFAULT 0,
-  updatedAt  INTEGER NOT NULL,
-  status     TEXT,             -- live | ended
-  anchorName TEXT
-);
-```
-
-### 4.5 存储策略
-
-```
-写入流程:
-  消息到达 → addToBatch() → 加入内存缓冲
-                            ↓
-        200ms 定时器到期 → flushBatch()
-                            ↓
-        IndexedDB transaction → messages.add() + rooms.put()
-                            ↓
-        pruneMessages() → 若 room.msgCount > 50000 → 删除最早超出部分
-
-容量估算:
-  单条消息 ≈ 1KB（含 JSON 序列化的 data 字段）
-  50000 条 ≈ 50MB / 房间
-  10 个房间 ≈ 500MB（常规使用最多同时 2-3 个活跃房间）
-```
-
-### 4.6 查询 API
+content.js 解析后通过 postMessage 发送给 bridge 的消息结构：
 
 ```typescript
-interface BackgroundAPI {
-  getMessages(roomId: string, limit: number): Promise<Message[]>;
-  getRooms():                                   Promise<RoomInfo[]>;
-  clearRoom(roomId: string):                    Promise<{ success: boolean }>;
-  exportRoom(roomId: string):                   Promise<{ json: string; count: number }>;
+interface CaptureMessage {
+  source:  'douyin-live-capture';
+  roomId:  string;       // 直播间 ID（从 URL 路径提取）
+  type:    string;       // chat | gift | member | like | social | stats | control | fansclub
+  data:    object;       // 业务数据（按 type 变化）
+  _id:     string;       // 本地去重 ID（格式: "随机前缀-序号-时间戳"）
+  ts:      number;       // 采集时间（Unix 毫秒）
 }
 ```
 
+### 5.3 用户信息字段映射
+
+| 业务含义 | 字段路径 | Proto 链 |
+|---------|---------|---------|
+| 用户 ID | `User.id` | field 1 |
+| 昵称 | `User.nickname` | field 3 |
+| 贵族等级 | `User.pay_grade.level` | field 23 → PayGrade → field 6 |
+| 贵族名称 | `User.pay_grade.name` | field 23 → PayGrade → field 3 |
+| 粉丝牌名称 | `User.fans_club.data.club_name` | field 24 → FansClub → field 1 → FansClubData → field 1 |
+| 粉丝牌等级 | `User.fans_club.data.level` | field 24 → FansClub → field 1 → FansClubData → field 2 |
+
+### 5.4 礼物数据说明
+
+```typescript
+// content.js 输出的 gift 消息 data 字段
+interface GiftData {
+  giftName:  string;   // 礼物名称（无名称时显示 #giftId）
+  giftId:    number;   // 礼物 ID
+  count:     number;   // 本次连击内件数 (repeat_count)
+  combo:     number;   // 连击序号 (combo_count)
+  diamond:   number;   // 单件钻石价 (gift.diamond_count)
+  fanTicket: number;   // 粉丝票数量
+  // ...用户信息字段
+}
+```
+
+> **钻石总额计算**：由 popup.js 层计算，`钻石总额 = count × diamond`。注意：连击场景下同一礼物可能推送多帧（repeat_count 递增），当前统计口径为每帧累加，可能存在连击高估问题（详见 OPTIMIZATION.md P1-2）。
+
 ---
 
-## 五、Protobuf 解码子系统
+## 六、Protobuf 解码子系统
 
-### 5.1 设计原则
+### 6.1 设计原则
 
 | 原则 | 说明 |
 |------|------|
-| 零外部依赖 | 不使用 protobufjs（80KB+），手写 wire-type 解码器 |
-| 代码生成 | Python 脚本从 pb2 模块自动生成 JS 代码，避免手写失误 |
+| 零外部依赖 | 不使用 protobufjs，手写 wire-type 解码器 |
+| 代码生成 | Python 脚本从 pb2 模块自动生成 JS 代码 |
 | 容错设计 | 未知字段自动跳过，解码失败不影响其他消息 |
-| 可扩展 | 新增消息类型只需修改配置列表，无需改动解码核心 |
+| snake_case | 解码器输出字段名与 Proto schema 一致（非 camelCase） |
 
-### 5.2 已注册的 Proto Schema（15 个）
+### 6.2 已注册的 Proto Schema
 
 ```
 传输层:   PushFrame, Response, Message, PushHeader
@@ -281,35 +312,26 @@ interface BackgroundAPI {
 数据层:   User, GiftStruct, PayGrade, FansClub, FansClubData
 ```
 
-### 5.3 解码器生成流程
+### 6.3 解码流程
 
 ```
-proto_py/new_douyin_pb2.py                (Python protobuf 编译产物)
+proto_py/new_douyin_pb2.py (Python protobuf 编译产物)
         │
         ↓ 读取消息描述符
-proto2js.py                               (生成器脚本)
+proto2js.py (生成器脚本，不在扩展包内)
         │
-        ├─ 遍历每个消息的 fields
-        ├─ 提取: field_number, field_name, wire_type, is_repeated, message_type
-        ├─ 对嵌套 message 记录 msgName 用于 schema 查找
-        └─ 输出
-              │
-              ↓
-proto_decoder.js                          (JS 解码器, 约 2700 行)
-        │
-        ├─ PROTO_SCHEMAS  ← 15 个消息的字段映射表
+        ↓
+proto_decoder.js (JS 解码器，约 2700 行)
+        ├─ PROTO_SCHEMAS  ← 字段映射表
         ├─ decodeProto()  ← 通用 wire-type 递归解码器
-        └─ decodeXxx()    ← 15 个类型专用解码快捷函数
+        └─ decodeXxx()    ← 各类型专用解码快捷函数
 ```
 
-### 5.4 Wire-Type 解码核心
+### 6.4 Wire-Type 解码核心
 
 Protobuf 二进制编码 = Tag + Length + Value 三元组序列：
 
 ```
-字节布局:
-  [varint_tag] [varint_length] [bytes_value] [varint_tag] [varint_len] ...
-
 tag 结构:
   bits: [field_number (高位)] [wire_type (低 3 位)]
     wire_type 0 → Varint (int32/64, uint32/64, bool, enum)
@@ -320,119 +342,131 @@ tag 结构:
 
 ---
 
-## 六、可视化面板
+## 七、可视化面板
 
-### 6.1 功能清单
+### 7.1 功能清单
 
 | 功能 | 实现方式 | 说明 |
 |------|---------|------|
-| 实时消息流 | `setInterval` 1.2s 轮询 | 增量渲染，DOM 上限 300 节点 |
-| 统计指标 | 消息数 / 60s 速率 / 去重用户 / 累计礼物 | 基于内存缓存实时计算 |
-| 状态指示 | 🟢绿点脉冲/🟡黄点/⚫灰点 | 对应: 收集中/已下播/未连接 |
-| 类型筛选 | `<select>` 下拉 | all / chat / gift / member / like / social / stats |
-| 关键词高亮 | `RegExp` + `<span class="highlight">` | 实时过滤 |
-| 暂停恢复 | 布尔标志位 | 冻结消息列表便于查看 |
-| JSON 导出 | `Blob` + `<a download>` | 当前房间全部数据 |
-| 清空 | 删除 IndexedDB 记录 | 带确认对话框 |
-| 多房间切换 | 顶部标签页 | 后台自动统计各房间消息数 |
+| 实时弹幕流 | port delta + rAF 节流渲染 | DOM 上限 300 节点，超出移除最早节点 |
+| 弹幕统计 | 弹幕总数 / 显示数 / 屏蔽数 | 实时计算 |
+| 礼物总览 | 钻石总额 / 礼物件数 / 送礼人数 | 内存实时累加 |
+| 礼物分类 | 按礼物名聚合 | 2s 节流重渲染 |
+| 用户排行 | 按送礼用户聚合 | 降序排列 |
+| 时间趋势 | 按分钟聚合 | 时间正序 |
+| 屏蔽规则 | 贵族等级 + 粉丝牌等级阈值 | 仅隐藏显示，统计/导出含全量 |
+| 暂停恢复 | 布尔标志位 | 冻结增量接收 |
+| CSV 导出 | Blob + `<a download>` | 按当前标签页分发，UTF-8 BOM |
+| 状态指示 | 🟢绿点脉冲 / ⚫灰点 | 对应：已连接 / 未连接 |
+| 自动重连 | port 断开 1.5s 后重连 | 重新拉取快照 |
 
-### 6.2 消息卡片渲染规则
+### 7.2 弹幕卡片渲染
 
 ```
-弹幕:   💬 [昵称] [贵XX] [粉丝牌LvXX] 弹幕内容              20:30:15
-礼物:   🎁 [昵称] [贵XX] [粉丝牌LvXX] 礼物名 xN 连击M 💎钻石  20:30:20
-进出:   🚪 [昵称] [贵XX] [粉丝牌LvXX] 进入/离开              20:30:22
-点赞:   ❤️ [昵称] 点赞 xN（累计: total）                     20:30:25
-关注:   👥 [昵称] 关注了主播                                  20:30:28
-统计:   📊 [数值] [描述]                                      20:30:30
-控制:   📢 [动作描述]                                         20:30:35
+[昵称] [贵X] [粉丝牌LvX] 弹幕内容              20:30:15
 ```
+
+- 昵称：最大宽度 90px，超出省略
+- 贵族等级标签：黄底
+- 粉丝牌标签：蓝底
+- 内容：自动换行
+- 时间：右对齐
+
+### 7.3 CSV 导出格式
+
+| 标签页 | 导出文件 | 表头 |
+|--------|---------|------|
+| 弹幕流 | 弹幕记录-{时间戳}.csv | 时间, 昵称, UID, 贵族等级, 粉丝牌, 粉丝牌等级, 内容 |
+| 礼物总览 | 礼物总览-{时间戳}.csv | 指标, 数值 |
+| 礼物分类 | 礼物分类-{时间戳}.csv | 礼物名, 件数, 钻石, 占比% |
+| 用户排行 | 送礼排行-{时间戳}.csv | 排名, 昵称, UID, 件数, 钻石 |
+| 时间趋势 | 礼物趋势-{时间戳}.csv | 时间, 件数, 钻石 |
 
 ---
 
-## 七、风险与决策记录
+## 八、风险与已知限制
 
-### 7.1 架构决策
-
-| 编号 | 决策 | 理由 | 权衡 |
-|------|------|------|------|
-| AD-01 | 采用浏览器扩展 | 零签名，零风控 | 仅限浏览器环境使用 |
-| AD-02 | MAIN world 注入 | 必须共享页面作用域才能劫持 WebSocket | 需要额外的 bridge.js 做跨 world 桥接 |
-| AD-03 | 手写 Proto 解码器 | 避免外部依赖体积，完全可控 | 需维护生成器脚本，新增消息类型需手动注册 |
-| AD-04 | 三条通道独立劫持 | 不同页面版本可能使用不同传输方式 | 增加去重逻辑，稍微增加代码复杂度 |
-| AD-05 | 批量写入 IndexedDB | 高频消息场景（数十条/秒）需缓冲 | 缓冲窗口内进程崩溃会丢失数据 |
-| AD-06 | 50000 条/房间上限 | 防止 50MB+ 的存储增长 | 超限自动删除历史，不可恢复 |
-| AD-07 | Service Worker 架构 | MV3 强制 | 无法维持长连接，面板需轮询 |
-
-### 7.2 已知限制
+### 8.1 已知限制
 
 | 限制 | 影响 | 缓解措施 |
 |------|------|---------|
-| 需要登录态 | 未登录抖音无法捕获 | 文档明确说明 |
+| 会话内存存储 | 刷新/关闭直播页会清空数据 | 及时导出 CSV |
+| 仅存储 chat/gift | 其他类型消息不持久保存 | 后续版本可扩展 |
+| 连击礼物统计口径 | 连击场景可能高估件数与钻石 | 详见 OPTIMIZATION.md P1-2 |
+| 需要登录态 | 未登录抖音无法捕获 | 先登录再打开直播间 |
 | `pay_grade.name` 在 XHR 中为空 | 贵族名称偶尔缺失 | WebSocket 通道可补全 |
-| `club_name` 在 XHR 中为空 | 粉丝牌名称偶尔缺失 | WebSocket 通道可补全 |
-| 跨域限制 | 无法从外部网页直接访问 IndexedDB | 提供 JSON 导出功能 |
-| Service Worker 生命周期 | 长时间不活动可能被回收 | 重新打开面板自动恢复 |
+| Service Worker 生命周期 | 长时间不活动可能被回收 | popup 自动重连并拉取快照 |
+| 无跨通道去重 | WS 与 HTTP 可能捕获重复消息 | 详见 OPTIMIZATION.md P1-1 |
 
-### 7.3 后续规划
+### 8.2 架构决策
 
-| 优先级 | 事项 | 说明 |
-|--------|------|------|
-| P1 | WebSocket 直连模式 | 参考 douyinLive，实现不依赖页面劫持的自建连接方案（需要签名引擎） |
-| P2 | 弹幕词云 / 礼物排行 | 在面板中增加可视化分析 |
-| P3 | 自动导出到云端 | 对接外部存储（WebDAV / S3 / API） |
-| P3 | 多直播间同时监控 | 后台静默采集多个直播间 |
-| P4 | 视频流录制 | FLV 流捕获与本地存储 |
+| 编号 | 决策 | 理由 |
+|------|------|------|
+| AD-01 | 采用浏览器扩展 | 零签名，低风控，自动继承登录态 |
+| AD-02 | MAIN world 注入 | 必须共享页面作用域才能劫持 WebSocket |
+| AD-03 | 手写 Proto 解码器 | 避免外部依赖体积，完全可控 |
+| AD-04 | 三通道独立劫持 | 覆盖不同页面版本的传输方式 |
+| AD-05 | 会话内存存储（非 IndexedDB） | 实现简单，性能开销小，适合实时看板场景 |
+| AD-06 | bridge 作为存储层 | 数据跟随页面生命周期，popup 开关不影响 |
+| AD-07 | background 纯中转 | MV3 Service Worker 不适合持有业务数据 |
+
+### 8.3 后续规划
+
+详见 `OPTIMIZATION.md`，主要方向：
+
+| 优先级 | 事项 |
+|--------|------|
+| P0 | WebSocket Hook 正确性与反检测收敛 |
+| P1 | 跨通道消息去重 + 礼物连击统计口径修正 |
+| P2 | 会话数据模型增量化 + 是否恢复 IndexedDB 决策 |
+| P3 | 热路径性能优化（弹幕计数增量化、礼物表按需渲染） |
+| P4 | 产品体验（房间信息展示、下播 UI 响应） |
 
 ---
 
-## 八、安装与验证
-
-### 8.1 安装步骤
-
-1. 打开 `edge://extensions/`（Chrome 使用 `chrome://extensions/`）
-2. 开启右上角「开发人员模式」
-3. 点击「加载解压缩的扩展」
-4. 选择 `douyin-live-capture` 目录
-5. 确认扩展图标出现在浏览器工具栏
-
-### 8.2 功能验证
+## 九、功能验证
 
 | 验证项 | 操作 | 预期结果 |
 |--------|------|---------|
-| 弹幕捕获 | 打开直播间，等待弹幕出现 | 面板实时显示，含昵称+等级+内容 |
-| 礼物捕获 | 等待或触发礼物 | 面板显示礼物名+数量+钻石 |
-| 进出捕获 | 等待用户进出 | 面板显示进入/离开 |
-| 统计更新 | 持续观察统计栏 | 消息数增长，速率变化 |
-| 导出 | 点击「📥」 | 下载 JSON 文件 |
-| 筛选 | 选择类型 + 输入关键词 | 列表实时过滤 |
+| 扩展加载 | 加载解压扩展 | 图标出现在工具栏 |
+| 弹幕捕获 | 打开直播间，等待弹幕 | 面板弹幕流实时显示，含昵称+等级+内容 |
+| 礼物捕获 | 等待或触发礼物 | 礼物总览钻石数增长，分类表出现记录 |
+| 统计更新 | 持续观察 | 弹幕数/礼物数持续增长 |
+| 导出 | 点击「导出 CSV」 | 下载对应格式 CSV 文件 |
+| 屏蔽 | 设置等级阈值 | 弹幕列表隐藏低等级，统计不变 |
+| 暂停 | 点击「暂停」 | 消息停止更新，再点击恢复 |
+| 重连 | 关闭面板再打开 | 自动连接，数据恢复（不丢失） |
 
-### 8.3 故障排查
+---
+
+## 十、故障排查
 
 | 症状 | 可能原因 | 解决 |
 |------|---------|------|
-| 扩展图标灰色 | Service Worker 未启动 | 刷新直播间页面 |
-| 面板无消息 | 未登录抖音 | 先登录再打开直播间 |
-| 面板无消息 | 直播间未开播 | 确认页面有实时画面和弹幕 |
-| Service Worker 日志报错 | 存储空间不足 | 清除不需要的房间数据 |
-| decoder not found | proto_decoder.js 未加载 | 确认扩展完整安装 |
+| 面板显示「未找到直播间页面」 | 没有打开直播页 | 打开 `live.douyin.com/{房间号}` |
+| 面板显示「未连接」 | 直播页未登录或未开播 | 登录抖音，确认直播画面正常 |
+| 面板无消息 | Service Worker 未启动 | 刷新直播间页面后重开面板 |
+| 面板无消息 | content.js 未注入 | 检查扩展是否完整安装，查看页面控制台 `[DouyinCapture]` 日志 |
+| 导出 CSV 为空 | 当前无数据 | 确认面板有数据后再导出 |
+| 面板频繁断连 | Service Worker 被回收 | 属正常现象，面板会自动重连 |
 
 ---
 
-## 九、项目里程碑
+## 十一、项目里程碑
 
 | 版本 | 日期 | 核心交付 |
 |------|------|---------|
-| v0.1.0 | 2026-06 | 最小可行产品：WS Hook + 弹幕/礼物解析 + IndexedDB |
-| v0.2.0 | 2026-06 | 字段修正：pay_grade.level / fans_club.data；Proto Schema 扩展至 15 个 |
-| v0.3.0 | 2026-06 | 架构重构：统一消息处理管线 · 三通道劫持 · 控制消息 · 统计面板 |
-| v1.0.0 | 计划中 | 生产就绪：完整测试覆盖 · 错误监控 · 性能基准 |
+| v0.1.0 | 2026-06 | 最小可行产品：WS Hook + 弹幕/礼物解析 |
+| v0.2.0 | 2026-06 | 字段修正：pay_grade.level / fans_club.data；Proto Schema 扩展 |
+| v0.3.0 | 2026-06 | 架构重构：三通道劫持 · 控制消息 · 统计面板 |
+| v0.3.1 | 2026-06 | Hook 方案改为原型链修改；会话内存架构；CSV 导出 |
+| v0.4.0+ | 计划中 | 去重、连击统计修正、性能优化（见 OPTIMIZATION.md） |
 
 ---
 
-## 十、参考项目
+## 十二、参考项目
 
-- [jwwsjlm/douyinLive](https://github.com/jwwsjlm/douyinLive) — Go 独立客户端，自研签名引擎 + goja JS VM
+- [jwwsjlm/douyinLive](https://github.com/jwwsjlm/douyinLive) — Go 独立客户端，自研签名引擎
 - [ihmily/DouyinLiveRecorder](https://github.com/ihmily/DouyinLiveRecorder) — Python 录制器，含签名逻辑参考
 
-本项目与 douyinLive 是同目标不同路线的实现：他们解决"无浏览器如何连接抖音"，我们解决"有浏览器时如何更简单地采集数据"。两条路线互补，不存在优劣。
+本项目与 douyinLive 是同目标不同路线：他们解决"无浏览器如何连接抖音"，本项目解决"有浏览器时如何更简单地采集数据"。
