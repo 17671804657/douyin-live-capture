@@ -1,5 +1,5 @@
 /**
- * popup.js v0.4.0 — 会话级实时分析面板
+ * popup.js v0.4.4 — 会话级实时分析面板
  *
  * 架构：通过 chrome.runtime.connect('popup') 与 background 建立 port，
  * 实时接收采集消息。全部数据保存在内存，popup 关闭即清空。
@@ -8,6 +8,8 @@
  *   - 弹幕流：实时显示 + 按等级屏蔽（仅隐藏显示，统计/导出仍含全量）
  *   - 礼物流水：总览 / 分类 / 用户排行 / 时间趋势
  *   - CSV 导出（UTF-8 BOM 防 Excel 中文乱码）
+ *   - 连接状态机：黄灯（连接中/重试中）/ 绿灯 / 红灯，
+ *     snapshot 失败退避重试（最多 8 次），delta 到达自愈恢复绿灯
  */
 'use strict';
 
@@ -16,6 +18,8 @@
 const STORAGE_KEY = 'filterRules';
 const DANMU_DOM_LIMIT = 300;
 const GIFT_TAB_REFRESH_INTERVAL = 2000;  // 礼物各表 2s 重渲染（避免逐条刷表）
+const RETRY_MAX = 8;                     // 快照失败最大重试次数（~16.5s 窗口）
+const RETRY_BASE_MS = 300;               // 重试退避基数：min(300*2^n, 3000)
 
 // 屏蔽规则（仅作用于弹幕流的显示层）
 let filterRules = { userLevelMin: 0, fansLevelMin: 0 };
@@ -37,6 +41,22 @@ let giftStats = {
 let paused = false;
 let activeTab = 'danmu';
 let portAlive = false;
+
+// 连接状态机：connected 为真实数据连接态；pending 表示连接中/重试中（黄灯）
+let connected = false;
+let retryTimer = null;        // 重试定时器
+let retryAttempts = 0;        // 当前重试次数
+let reconnectTimer = null;    // port 断开后的重连定时器
+let connEpoch = 0;            // 连接代数，用于失效旧定时器/回调（防悬挂）
+
+// 当前直播间 ID：用于识别直播间切换，切换时清空本地内存，
+// 防止上一个直播间的弹幕/礼物混入当前直播间
+let currentRoomId = '';
+
+// 连击增量状态：key = `${uid}|${giftId}` → 上一帧 count（repeat_count）。
+// 抖音对连击礼物按帧推送（combo 递增、repeat_count 累进 1,2,3...N），
+// 每帧累加 count 会把连击 N 个统计成 1+2+...+N，必须只累加帧间差值。
+let lastComboCount = new Map();
 
 // 渲染节流
 let danmuRenderPending = false;
@@ -132,13 +152,20 @@ function handleMessage(envelope) {
     // popup 打开（或重连）时收到历史快照：全量重建内存
     const snap = envelope.snapshot;
     if (envelope.error || !snap) {
-      setStatus(false, envelope.error || '无数据（请在直播间页面打开）');
+      // 快照失败：可能是 bridge 尚未就绪（瞬时竞态）或 bridge 缺失（扩展 reload 后）
+      // → 置 connected=false（保证 delta 能触发自愈），进入退避重试而非永久锁存
+      connected = false;
+      scheduleRetry(envelope.error || '无数据（请在直播间页面打开）');
       return;
     }
+    clearRetry();
+    // 快照自带当前房间 ID，直接以快照为准（bridge 已按 roomId 隔离）
+    if (snap.roomId) currentRoomId = snap.roomId;
     resetData();
     for (const m of (snap.danmu || [])) applyChat(m);
     for (const m of (snap.gifts || [])) applyGift(m);
-    setStatus(true);
+    setStatus(true, '已连接');
+    connected = true;
     rebuildDanmuView();
     updateGiftOverview();
     renderGiftTables();
@@ -146,9 +173,27 @@ function handleMessage(envelope) {
   }
 
   if (envelope.cmd === 'delta') {
-    if (paused) return;
     const msg = envelope.msg;
     if (!msg) return;
+    // delta 自愈：数据已在流动说明链路通了（bridge 就绪/补注入成功），
+    // 若此前连接失败则清除重试并恢复绿灯。
+    // 自愈必须在 paused 检查之前执行：暂停只是冻结渲染，不改变连接状态。
+    if (!connected) {
+      clearRetry();
+      setStatus(true, '已连接');
+      connected = true;
+    }
+    // 直播间切换信号：content.js 判定房间号真实变化后发送 → 清空本地内存。
+    // 不做逐条 roomId 比较（SPA 中 pathname 可能抖动导致误清空）。
+    if (msg.type === '__room_switch__') {
+      currentRoomId = msg.roomId || '';
+      resetData();
+      rebuildDanmuView();
+      updateGiftOverview();
+      renderGiftTables();
+      return;
+    }
+    if (paused) return;
     if (msg.type === 'chat') applyChat(msg);
     else if (msg.type === 'gift') applyGift(msg);
     return;
@@ -166,6 +211,7 @@ function resetData() {
   giftStats.byUser.clear();
   giftStats.byMinute.clear();
   danmuRenderedIndex = 0;
+  lastComboCount.clear();  // 切换直播间后连击状态重置
 }
 
 function handleChat(msg) {
@@ -198,28 +244,46 @@ function handleGift(msg) {
 function applyGift(msg) {
   const d = msg.data || {};
   const count = Number(d.count) || 1;
+  const combo = Number(d.combo) || 0;
   const diamond = Number(d.diamond) || 0;
-  const diamondTotal = count * diamond;
   const ts = msg.ts || Date.now();
   const uid = d.uid || 0;
   const nickname = d.nickname || '';
   const giftName = d.giftName || `#${d.giftId || 0}`;
 
+  // 连击增量计算：抖音连击礼物按帧推送（combo 递增、repeat_count 累进 1,2,3...N），
+  // 同一 uid+giftId 的连击只累加帧间差值，避免把连击 N 个统计成 1+2+...+N。
+  // 判定逻辑：
+  //   - combo === 1：新连击开始（或单发），增量 = count（全新连击的起点）
+  //   - combo > 1 且上一帧存在：增量 = count - prevCount（累进差值）
+  //   - 跨通道重复帧：内容指纹去重已在 content.js 处理，这里无需重复判断
+  let inc = count;
+  const comboKey = `${uid}|${d.giftId || 0}`;
+  if (combo > 1) {
+    const prevCount = lastComboCount.get(comboKey);
+    if (prevCount !== undefined && count > prevCount) {
+      inc = count - prevCount;
+    }
+  }
+  lastComboCount.set(comboKey, count);
+
+  const diamondTotal = inc * diamond;
+
   // 总览
   giftStats.totalDiamond += diamondTotal;
-  giftStats.totalGiftCount += count;
+  giftStats.totalGiftCount += inc;
   if (uid) giftStats.giftSenders.add(uid);
 
   // 按礼物
   let g = giftStats.byGift.get(giftName);
   if (!g) { g = { giftId: d.giftId || 0, count: 0, diamond: 0 }; giftStats.byGift.set(giftName, g); }
-  g.count += count;
+  g.count += inc;
   g.diamond += diamondTotal;
 
   // 按用户
   let u = giftStats.byUser.get(uid);
   if (!u) { u = { nickname, count: 0, diamond: 0 }; giftStats.byUser.set(uid, u); }
-  u.count += count;
+  u.count += inc;
   u.diamond += diamondTotal;
   if (nickname && !u.nickname) u.nickname = nickname;
 
@@ -227,7 +291,7 @@ function applyGift(msg) {
   const mk = minuteKey(ts);
   let m = giftStats.byMinute.get(mk);
   if (!m) { m = { count: 0, diamond: 0 }; giftStats.byMinute.set(mk, m); }
-  m.count += count;
+  m.count += inc;
   m.diamond += diamondTotal;
 
   updateGiftOverview();
@@ -318,7 +382,6 @@ function rebuildDanmuView() {
   // 从最近 LIMIT 条开始渲染，避免历史数据全量重建 DOM
   const total = danmuList.length;
   const startIdx = Math.max(0, total - DANMU_DOM_LIMIT);
-  danmuRenderedIndex = startIdx;  // 游标跳到显示窗口起点
 
   const frag = document.createDocumentFragment();
   let appended = 0;
@@ -335,6 +398,9 @@ function rebuildDanmuView() {
     // 全部被屏蔽
     list.innerHTML = '<div class="empty-state"><div class="empty-icon">🚫</div><div class="empty-text">当前屏蔽规则下无弹幕</div></div>';
   }
+  // 游标指向"已渲染末尾"：flushDanmuRender 从 total 继续追加新消息，
+  // 避免从 startIdx 重渲染导致同一批弹幕在 DOM 中重复出现（双倍显示）。
+  danmuRenderedIndex = total;
   updateDanmuCounters();
 }
 
@@ -523,40 +589,111 @@ function switchTab(tab) {
 
 let port = null;
 
-async function connectPort() {
-  // 找到当前激活的直播间标签页
-  let liveTab = null;
+/** 查找直播间标签页（每次重试重新查，切换直播间不打旧 tab） */
+async function findLiveTabId() {
   try {
-    const tabs = await chrome.tabs.query({ active: false });
     const all = await chrome.tabs.query({});
-    liveTab = all.find(t => t.url && /live\.douyin\.com\/\d+/.test(t.url));
-  } catch (e) {}
-
-  port = chrome.runtime.connect({ name: 'popup' });
-  port.onMessage.addListener(handleMessage);
-  port.onDisconnect.addListener(() => {
-    portAlive = false;
-    setStatus(false, '重连中...');
-    // SW 可能被回收，1.5s 后尝试重连（会重新拉快照）
-    setTimeout(connectPort, 1500);
-  });
-  portAlive = true;
-
-  // 告知 background 订阅，并附上 tabId 以便其向 bridge 拉快照
-  if (liveTab && liveTab.id != null) {
-    port.postMessage({ cmd: 'subscribe', tabId: liveTab.id });
-    setStatus(true, '已连接');
-  } else {
-    setStatus(false, '未找到直播间页面');
+    // 覆盖多种直播间 URL 形态：
+    //   1) live.douyin.com/{房间号}              —— 独立直播域（刷新/直达后形态）
+    //   2) www.douyin.com/{任意前缀}/live/{房间号} —— 主站 SPA 直播间
+    //      前缀因入口而异：/root/live/（推荐页）、/follow/live/（关注页）等
+    // 优先匹配带房间号的 URL；找不到时退而匹配域名级 live.douyin.com 页面，
+    // 保证能连上 bridge 后由 delta 自愈。
+    const isLiveUrl = (u) => /live\.douyin\.com\/\d+/.test(u)
+      || /www\.douyin\.com\/[^/]+\/live\/\d+/.test(u);
+    const live = all.find(t => t.url && isLiveUrl(t.url))
+      || all.find(t => t.url && /live\.douyin\.com/.test(t.url))
+      || all.find(t => t.url && /www\.douyin\.com\/[^/]+\/live/.test(t.url));
+    return (live && live.id != null) ? live.id : null;
+  } catch (e) {
+    return null;
   }
 }
 
-function setStatus(online, text) {
+/** 清除重试定时器并重置计数 */
+function clearRetry() {
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  retryAttempts = 0;
+}
+
+/** 退避重试：min(300*2^n, 3000)，上限 RETRY_MAX 次；每次重试重新查找直播 tab */
+function scheduleRetry(reason) {
+  const myEpoch = connEpoch;
+  if (retryAttempts >= RETRY_MAX) {
+    setStatus(false, '未连接（请确认直播间已开播）');
+    connected = false;
+    return;
+  }
+  retryAttempts++;
+  const delay = Math.min(RETRY_BASE_MS * Math.pow(2, retryAttempts - 1), 3000);
+  setStatus('pending', `重连中 ${retryAttempts}/${RETRY_MAX}${reason ? ' · ' + reason : ''}`);
+  connected = false;
+  if (retryTimer) clearTimeout(retryTimer);
+  retryTimer = setTimeout(async () => {
+    // 回调校验代数与 port 活性，防旧回调悬挂
+    if (myEpoch !== connEpoch || !portAlive) return;
+    retryTimer = null;
+    await doConnect();
+  }, delay);
+}
+
+async function connectPort() {
+  // 每次连接入口开启新代数，使旧定时器/回调全部失效
+  connEpoch++;
+  if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+  if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+  retryAttempts = 0;
+
+  // 建立 port（若已有则复用；SW 回收后 port 失效会自动重连）
+  if (!port || !portAlive) {
+    if (port) { try { port.disconnect(); } catch (e) {} port = null; }
+    port = chrome.runtime.connect({ name: 'popup' });
+    port.onMessage.addListener(handleMessage);
+    port.onDisconnect.addListener(() => {
+      portAlive = false;
+      if (connected) setStatus(false, '重连中...');
+      // SW 可能被回收，1.5s 后尝试整体重连（重新拉快照）
+      reconnectTimer = setTimeout(connectPort, 1500);
+    });
+    portAlive = true;
+  }
+
+  await doConnect();
+}
+
+/** 订阅并等待快照：黄灯"连接中"，收到 snapshot 才转绿（由 handleMessage 决定）。
+ *  找不到直播 tab 时也进入退避重试——首次进入直播间 URL 可能是中间态（SPA 跳转中），
+ *  稍等片刻重新查找即可命中，避免直接红灯锁死。 */
+async function doConnect() {
+  const myEpoch = connEpoch;
+  if (!portAlive || myEpoch !== connEpoch) return;
+
+  const tabId = await findLiveTabId();
+  if (myEpoch !== connEpoch || !portAlive) return;
+  if (tabId == null) {
+    // 没有直播 tab：进入重试（黄灯），最终仍无则红灯提示
+    scheduleRetry('未找到直播间页面');
+    return;
+  }
+
+  setStatus('pending', '连接中...');
+  connected = false;
+  try {
+    port.postMessage({ cmd: 'subscribe', tabId });
+  } catch (e) {
+    // port 可能刚断开，交给 onDisconnect 的重连逻辑
+  }
+}
+
+function setStatus(state, text) {
   const dot = $('#statusDot');
   const txt = $('#statusText');
-  if (online) {
+  if (state === true) {
     dot.className = 'dot dot-live';
     txt.textContent = text || '已连接';
+  } else if (state === 'pending') {
+    dot.className = 'dot dot-pending';
+    txt.textContent = text || '连接中...';
   } else {
     dot.className = 'dot dot-offline';
     txt.textContent = text || '未连接';
@@ -611,6 +748,18 @@ $('#btnExport').addEventListener('click', () => {
 });
 
 // ========== 启动 ==========
+
+// 显示扩展版本号（标题栏），便于确认加载版本
+(function showVersion() {
+  const el = document.getElementById('extVersion');
+  if (!el) return;
+  try {
+    const v = chrome.runtime.getManifest().version;
+    el.textContent = 'v' + v;
+  } catch (e) {
+    el.textContent = '';
+  }
+})();
 
 (async function init() {
   await loadFilterRules();

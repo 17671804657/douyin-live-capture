@@ -1,11 +1,17 @@
 /**
- * content.js v0.3.0 — 抖音直播间数据捕获 (MAIN world)
+ * content.js v0.4.4 — 抖音直播间数据捕获 (MAIN world)
  *
- * 注入页面以劫持 WebSocket 和 XHR/fetch 连接，实时解析 protobuf 消息。
- * 支持弹幕、礼物、进出、点赞、关注、房间统计、控制消息（下播）等。
+ * 注入页面劫持 WebSocket / XHR / fetch 连接，实时解析 protobuf 消息。
+ * 支持弹幕、礼物、进出、点赞、关注、统计、控制消息、下播通知等。
  */
 (() => {
   'use strict';
+
+  // 幂等守卫：background 补注入（reload 后存量 tab）时避免重复 hook。
+  // MAIN world 环境随页面存活，扩展 reload 后旧 hook 闭包仍有效，
+  // 此处拦截补注入是安全的（且 hookFetch 无包装守卫，重跑会重复包装 fetch）。
+  if (window.__dyCaptureHooked) return;
+  window.__dyCaptureHooked = true;
 
   const TAG = '[DouyinCapture]';
   const MSG_ID_PREFIX = Math.floor(Math.random() * 1e9);
@@ -45,6 +51,11 @@
     const m = location.pathname.match(/\/(\d+)/);
     return m ? m[1] : '';
   }
+
+  // 上次发送消息时的房间 ID：用于在房间号真正变化时发切换信号。
+  // 注意：不能依赖 bridge 逐条比较 roomId（SPA 中 pathname 可能抖动导致误清空），
+  // 必须由本脚本（能读 location 的 MAIN world）判定真实房间切换。
+  let lastSentRoomId = '';
 
   /** GZIP 解压（浏览器原生 DecompressionStream） */
   async function gunzip(data) {
@@ -92,7 +103,65 @@
     };
   }
 
-  // ========== 消息解析 ==========
+  // 跨通道去重缓存（gift 专用）：基于内容指纹 uid|giftId|combo。
+  // 抖音同一礼物帧会从 WS 推送 + HTTP 长轮询各进一次，且两通道 msg_id 不可靠
+  // （WS 是推送序号、HTTP 是重新打包的序号，不能作为去重键）。
+  // 跨通道重复帧的 uid/giftId/combo 完全相同 → 指纹相同 → 滤掉；
+  // 连击帧 combo 递增 → 指纹不同 → 不误滤。时间窗口防止长时间后巧合碰撞。
+  const GIFT_DEDUP_CACHE = new Map(); // key -> 最后看到时间戳
+  const GIFT_DEDUP_WINDOW_MS = 30000; // 30 秒窗口
+  const GIFT_DEDUP_CAP = 5000;
+
+  function isDuplicateGift(uid, giftId, combo) {
+    if (!uid || !giftId) return false;
+    const key = `${uid}|${giftId}|${combo}`;
+    const now = Date.now();
+    const last = GIFT_DEDUP_CACHE.get(key);
+    if (last !== undefined && (now - last) < GIFT_DEDUP_WINDOW_MS) {
+      return true; // 30 秒内同指纹已见过 → 跨通道重复
+    }
+    GIFT_DEDUP_CACHE.set(key, now);
+    if (GIFT_DEDUP_CACHE.size > GIFT_DEDUP_CAP) {
+      // 清理过期键，防无限增长
+      for (const [k, t] of GIFT_DEDUP_CACHE) {
+        if (now - t > GIFT_DEDUP_WINDOW_MS) GIFT_DEDUP_CACHE.delete(k);
+      }
+      // 仍超限则删最早一个
+      if (GIFT_DEDUP_CACHE.size > GIFT_DEDUP_CAP) {
+        const first = GIFT_DEDUP_CACHE.keys().next().value;
+        GIFT_DEDUP_CACHE.delete(first);
+      }
+    }
+    return false;
+  }
+
+  // 跨通道去重缓存（chat 专用）：基于内容指纹 uid|content。
+  // 弹幕同礼物一样会从 WS 推送 + HTTP 长轮询各进一次（同帧 uid+内容相同），
+  // 必须去重否则弹幕双倍显示。时间窗口防止用户短时间内重复发相同内容被误滤。
+  const CHAT_DEDUP_CACHE = new Map(); // key -> 最后看到时间戳
+  const CHAT_DEDUP_WINDOW_MS = 10000; // 10 秒窗口
+  const CHAT_DEDUP_CAP = 5000;
+
+  function isDuplicateChat(uid, content) {
+    if (!uid || !content) return false;
+    const key = `${uid}|${content}`;
+    const now = Date.now();
+    const last = CHAT_DEDUP_CACHE.get(key);
+    if (last !== undefined && (now - last) < CHAT_DEDUP_WINDOW_MS) {
+      return true; // 10 秒内同 uid 同内容已见过 → 跨通道重复
+    }
+    CHAT_DEDUP_CACHE.set(key, now);
+    if (CHAT_DEDUP_CACHE.size > CHAT_DEDUP_CAP) {
+      for (const [k, t] of CHAT_DEDUP_CACHE) {
+        if (now - t > CHAT_DEDUP_WINDOW_MS) CHAT_DEDUP_CACHE.delete(k);
+      }
+      if (CHAT_DEDUP_CACHE.size > CHAT_DEDUP_CAP) {
+        const first = CHAT_DEDUP_CACHE.keys().next().value;
+        CHAT_DEDUP_CACHE.delete(first);
+      }
+    }
+    return false;
+  }
 
   /**
    * 解析单条 Message → 标准化输出
@@ -110,10 +179,13 @@
         // --- 弹幕 ---
         case 'WebcastChatMessage': {
           const chat = decoders.chatMessage(msg.payload);
+          const userExtras = extractUserExtras(chat.user);
+          // 跨通道去重：同 uid 同内容从 WS/HTTP 各进一次时只放行一次
+          if (isDuplicateChat(userExtras.uid, chat.content || '')) return null;
           result.type = 'chat';
           result.data = {
             content: chat.content || '',
-            ...extractUserExtras(chat.user),
+            ...userExtras,
           };
           break;
         }
@@ -136,6 +208,8 @@
             fanTicket: gift.fan_ticket_count || 0,
             ...extractUserExtras(gift.user),
           };
+          // 跨通道去重：同一礼物帧（uid+giftId+combo 相同）从 WS/HTTP 各进一次时只放行一次
+          if (isDuplicateGift(result.data.uid, result.data.giftId, result.data.combo)) return null;
           break;
         }
 
@@ -232,6 +306,20 @@
     // 硬停发会导致重连/补拉场景数据丢失。
 
     const roomId = getRoomId();
+    // 房间切换信号：房间号非空且与上次不同 → 先发 __room_switch__ 让 bridge 清空旧会话。
+    // 只有真实变化才发，避免 SPA 中 pathname 抖动造成反复清空。
+    if (roomId && roomId !== lastSentRoomId) {
+      lastSentRoomId = roomId;
+      window.postMessage({
+        source: 'douyin-live-capture',
+        roomId,
+        type: '__room_switch__',
+        ts: Date.now(),
+      }, '*');
+    } else if (!roomId) {
+      // pathname 无房间号（如中间态）：不更新 lastSentRoomId，待恢复后再判定
+    }
+
     window.postMessage({
       source: 'douyin-live-capture',
       roomId,

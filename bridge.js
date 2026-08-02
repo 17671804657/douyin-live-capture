@@ -1,5 +1,5 @@
 /**
- * bridge.js v0.4.1 — ISOLATED world 桥接 + 会话存储池
+ * bridge.js v0.4.4 — ISOLATED world 桥接 + 会话存储池
  *
  * 双重职责：
  *   1) 接收 content.js (MAIN world) 的 postMessage，转发给 background
@@ -16,8 +16,30 @@
 (() => {
   'use strict';
 
+  // 幂等守卫 + 活性校验：
+  // 扩展 reload + 页面不刷新时，ISOLATED world 的 globalThis 标记会残留，
+  // 但旧 world 的 chrome API 已失效（绑定已销毁的旧扩展实例）。
+  // 只查标记会导致 background 补注入被残留守卫拦截 → listener 永不注册 → 重试死循环。
+  // 因此必须同时校验 chrome API 活性：残留但死 → 重跑；全新 → 重跑；活着重复注入 → 拦截。
+  if (globalThis.__dyBridgeReady && isEnvAlive()) return;
+  globalThis.__dyBridgeReady = true;
+
+  function isEnvAlive() {
+    try {
+      return typeof chrome !== 'undefined' && !!chrome.runtime && !!chrome.runtime.id;
+    } catch (e) {
+      return false;
+    }
+  }
+
   const SNAPSHOT_CAP = 3000;   // 快照上限，防止内存无限增长（FIFO 丢旧）
   const SOURCE_TAG = 'douyin-live-capture';
+
+  // 当前直播间 ID：用于按直播间隔离会话存储。
+  // 切换判定由 content.js（MAIN world，能读 location）在房间号真正变化时
+  // 发送 __room_switch__ 信号驱动，本脚本不逐条比较 roomId——
+  // SPA 中 pathname 可能抖动，逐条比较会误清空导致"连接上没弹幕"。
+  let currentRoomId = null;
 
   // 会话存储：chat 与 gift 全量（受上限约束）
   const session = {
@@ -27,11 +49,32 @@
     startedAt: Date.now(),
   };
 
+  /** 清空会话存储（切换到新直播间时调用） */
+  function resetSession() {
+    session.danmu = [];
+    session.gifts = [];
+    session.seq = 0;
+    session.startedAt = Date.now();
+  }
+
   // ========== 接收 content.js 的消息 ==========
   window.addEventListener('message', (event) => {
     if (event.source !== window) return;
     const msg = event.data;
     if (!msg || msg.source !== SOURCE_TAG) return;
+
+    // 房间切换信号：content.js 判定房间号真实变化后发送 → 清空上一直播间会话
+    if (msg.type === '__room_switch__') {
+      currentRoomId = msg.roomId || '';
+      resetSession();
+      // 切换信号也转发给 background（popup 侧据此清空本地内存）
+      try {
+        chrome.runtime.sendMessage({ source: SOURCE_TAG, delta: msg });
+      } catch (e) {
+        // Service Worker 可能未启动，忽略
+      }
+      return;
+    }
 
     // 只存我们关心的类型
     if (msg.type === 'chat') {
@@ -66,6 +109,7 @@
     sendResponse({
       source: SOURCE_TAG,
       cmd: 'snapshot',
+      roomId: currentRoomId,
       danmu: session.danmu.slice(),
       gifts: session.gifts.slice(),
       seq: session.seq,

@@ -2716,6 +2716,12 @@ const PROTO_SCHEMAS = {
 
 /**
  * 读取 varint 编码的整数
+ *
+ * 注意：不能使用 `value |= (byte & 0x7f) << shift` 位运算——
+ * JS 位运算只作用于 32 位，uint64 字段（msg_id/uid/gift_id 等）
+ * 超过 2^31 会溢出成负数（已知 bug H1）。
+ * 改用算术累加，支持到 Number.MAX_SAFE_INTEGER (2^53)。
+ *
  * @param {buffer: Uint8Array, pos: number} ctx
  * @returns {value: number, length: number}
  */
@@ -2727,7 +2733,7 @@ function readVarint(buf, pos) {
         if (pos >= buf.length) break;
         const byte = buf[pos++];
         length++;
-        value |= (byte & 0x7f) << shift;
+        value += (byte & 0x7f) * Math.pow(2, shift);
         shift += 7;
         if (!(byte & 0x80)) break;
     }

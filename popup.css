@@ -1,4 +1,4 @@
-/* popup.css v0.4.0 — 会话级实时分析面板 */
+/* popup.css v0.4.4 — 会话级实时分析面板 */
 
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
@@ -31,6 +31,18 @@ body {
   color: #e8ecf1;
 }
 
+.ext-version {
+  font-size: 10px;
+  font-weight: 400;
+  color: #5b6b85;
+  background: #1c2433;
+  border: 1px solid #2a3448;
+  border-radius: 3px;
+  padding: 1px 5px;
+  margin-left: 4px;
+  vertical-align: 2px;
+}
+
 #headerStatus {
   display: flex;
   align-items: center;
@@ -44,6 +56,7 @@ body {
   display: inline-block;
 }
 .dot-live    { background: #10b981; box-shadow: 0 0 6px #10b981; animation: pulse 2s infinite; }
+.dot-pending { background: #f59e0b; box-shadow: 0 0 6px #f59e0b; animation: pulse 1s infinite; }
 .dot-offline { background: #4a5060; }
 
 @keyframes pulse {

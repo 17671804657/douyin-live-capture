@@ -20,3 +20,23 @@ OPTIMIZATION.md
 
 # WorkBuddy 工作区记忆
 .workbuddy/
+
+# 浏览器调试残留（CDP 诊断产生的 profile、日志、调试脚本，数 GB）
+edge_dbg/
+edge_profile/
+edge_profile_link/
+tmp_edge/
+tmp_edge_profile/
+edge_debug_profile/
+edge*.log
+cdp_diag.mjs
+open_live.mjs
+
+# Playwright MCP 调试日志（含页面 console 输出）
+.playwright-mcp/
+
+# 浏览器 CDP 调试手册（内部开发文档，不上传）
+EDGE_CDP_GUIDE.md
+
+# UI 设计方案（内部设计文档，不上传）
+UI_DESIGN_SPEC.md

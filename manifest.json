@@ -1,23 +1,23 @@
 {
   "manifest_version": 3,
   "name": "抖音直播数据捕获",
-  "version": "0.3.1",
+  "version": "0.4.4",
   "description": "实时捕获抖音直播间弹幕、礼物、进出、点赞、关注、下播通知等完整数据",
-  "permissions": ["storage", "tabs"],
-  "host_permissions": ["*://live.douyin.com/*"],
+  "permissions": ["storage", "tabs", "scripting"],
+  "host_permissions": ["*://live.douyin.com/*", "*://www.douyin.com/*"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
   "content_scripts": [
     {
-      "matches": ["*://live.douyin.com/*"],
+      "matches": ["*://live.douyin.com/*", "*://www.douyin.com/*/live/*"],
       "js": ["proto_decoder.js", "content.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["*://live.douyin.com/*"],
+      "matches": ["*://live.douyin.com/*", "*://www.douyin.com/*/live/*"],
       "js": ["bridge.js"],
       "run_at": "document_start"
     }
