@@ -40,3 +40,6 @@ EDGE_CDP_GUIDE.md
 
 # UI 设计方案（内部设计文档，不上传）
 UI_DESIGN_SPEC.md
+
+# 打包产物（CRX/PEM，含签名私钥，不上传）
+dist/
