@@ -1,5 +1,5 @@
 /**
- * popup.js v0.4.4 — 会话级实时分析面板
+ * popup.js v0.4.5 — 会话级实时分析面板
  *
  * 架构：通过 chrome.runtime.connect('popup') 与 background 建立 port，
  * 实时接收采集消息。全部数据保存在内存，popup 关闭即清空。
@@ -322,10 +322,15 @@ function flushDanmuRender() {
 
   const frag = document.createDocumentFragment();
   let appended = 0;
+  let stagger = 0;  // 交错延迟：让批量弹幕逐条浮现而非同时闪现
   for (; danmuRenderedIndex < danmuList.length; danmuRenderedIndex++) {
     const d = danmuList[danmuRenderedIndex];
     if (!passFilter(d)) continue;  // 屏蔽：仅不入 DOM
-    frag.appendChild(renderDanmuItem(d));
+    const el = renderDanmuItem(d);
+    // 每条动画延迟递增（上限 540ms，避免快照/大流量时堆积过久）
+    el.style.animationDelay = Math.min(stagger, 540) + 'ms';
+    stagger += 60;
+    frag.appendChild(el);
     appended++;
   }
   if (appended > 0) {
@@ -353,10 +358,12 @@ function renderDanmuItem(d) {
 
   const nick = esc(d.nickname || '匿名');
   div.innerHTML =
-    `<span class="danmu-nick" title="${nick}">${nick}</span>` +
-    (tagsHtml ? `<span class="danmu-tags">${tagsHtml}</span>` : '') +
-    `<span class="danmu-content">${esc(d.content)}</span>` +
-    `<span class="danmu-time">${fmtTime(d.ts)}</span>`;
+    `<div class="danmu-meta">` +
+      `<span class="danmu-nick" title="${nick}">${nick}</span>` +
+      (tagsHtml ? `<span class="danmu-tags">${tagsHtml}</span>` : '') +
+      `<span class="danmu-time">${fmtTime(d.ts)}</span>` +
+    `</div>` +
+    `<div class="danmu-body">${esc(d.content)}</div>`;
   return div;
 }
 
@@ -396,7 +403,7 @@ function rebuildDanmuView() {
     list.scrollTop = list.scrollHeight;
   } else if (total > 0) {
     // 全部被屏蔽
-    list.innerHTML = '<div class="empty-state"><div class="empty-icon">🚫</div><div class="empty-text">当前屏蔽规则下无弹幕</div></div>';
+    list.innerHTML = '<div class="empty-state"><div class="empty-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg></div><div class="empty-text">当前屏蔽规则下无弹幕</div></div>';
   }
   // 游标指向"已渲染末尾"：flushDanmuRender 从 total 继续追加新消息，
   // 避免从 startIdx 重渲染导致同一批弹幕在 DOM 中重复出现（双倍显示）。
@@ -732,7 +739,7 @@ document.querySelectorAll('.tab').forEach(t => {
 $('#btnPause').addEventListener('click', () => {
   paused = !paused;
   const btn = $('#btnPause');
-  btn.textContent = paused ? '▶ 已暂停' : '⏯ 继续';
+  btn.textContent = paused ? '已暂停' : '继续';
   btn.classList.toggle('paused', paused);
 });
 
