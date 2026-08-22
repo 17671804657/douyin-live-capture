@@ -1,5 +1,5 @@
 /**
- * popup.js v0.4.5 — 会话级实时分析面板
+ * popup.js v0.4.6 — 会话级实时分析面板
  *
  * 架构：通过 chrome.runtime.connect('popup') 与 background 建立 port，
  * 实时接收采集消息。全部数据保存在内存，popup 关闭即清空。
@@ -73,7 +73,9 @@ function esc(s) {
   if (s === null || s === undefined) return '';
   const el = document.createElement('span');
   el.textContent = String(s);
-  return el.innerHTML;
+  // textContent→innerHTML 只转义 &<>，不转义引号；
+  // 昵称含 " 时会逃逸 title="${nick}" 的属性边界，需补转义
+  return el.innerHTML.replace(/"/g, '&quot;');
 }
 
 function p2(n) { return String(n).padStart(2, '0'); }
@@ -107,7 +109,9 @@ async function loadFilterRules() {
       filterRules.userLevelMin = Number(saved.userLevelMin) || 0;
       filterRules.fansLevelMin = Number(saved.fansLevelMin) || 0;
     }
-  } catch (e) {}
+  } catch (e) {
+    console.warn('[DouyinCapture] loadFilterRules failed:', e);
+  }
   $('#filterUserLevel').value = filterRules.userLevelMin;
   $('#filterFansLevel').value = filterRules.fansLevelMin;
   updateFilterHint();
@@ -116,7 +120,9 @@ async function loadFilterRules() {
 function saveFilterRules() {
   try {
     chrome.storage.local.set({ [STORAGE_KEY]: filterRules });
-  } catch (e) {}
+  } catch (e) {
+    console.warn('[DouyinCapture] saveFilterRules failed:', e);
+  }
 }
 
 function updateFilterHint() {
@@ -613,6 +619,7 @@ async function findLiveTabId() {
       || all.find(t => t.url && /www\.douyin\.com\/[^/]+\/live/.test(t.url));
     return (live && live.id != null) ? live.id : null;
   } catch (e) {
+    console.warn('[DouyinCapture] findLiveTabId failed:', e);
     return null;
   }
 }
@@ -689,6 +696,7 @@ async function doConnect() {
     port.postMessage({ cmd: 'subscribe', tabId });
   } catch (e) {
     // port 可能刚断开，交给 onDisconnect 的重连逻辑
+    console.warn('[DouyinCapture] subscribe post failed:', e);
   }
 }
 

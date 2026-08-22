@@ -1,5 +1,5 @@
 /**
- * content.js v0.4.4 — 抖音直播间数据捕获 (MAIN world)
+ * content.js v0.4.6 — 抖音直播间数据捕获 (MAIN world)
  *
  * 注入页面劫持 WebSocket / XHR / fetch 连接，实时解析 protobuf 消息。
  * 支持弹幕、礼物、进出、点赞、关注、统计、控制消息、下播通知等。
@@ -9,7 +9,7 @@
 
   // 幂等守卫：background 补注入（reload 后存量 tab）时避免重复 hook。
   // MAIN world 环境随页面存活，扩展 reload 后旧 hook 闭包仍有效，
-  // 此处拦截补注入是安全的（且 hookFetch 无包装守卫，重跑会重复包装 fetch）。
+  // 此处拦截补注入是安全的（各 hook 内亦有独立的包装守卫兜底）。
   if (window.__dyCaptureHooked) return;
   window.__dyCaptureHooked = true;
 
@@ -300,6 +300,35 @@
 
   // ========== 数据发送（→ bridge） ==========
 
+  // 通道握手 token：bridge 只接受携带本 token 的消息，用于滤掉页面/其它脚本
+  // 误发的同格式 postMessage（防伪造弹幕/礼物数据）。
+  // 局限：MAIN world 与页面脚本同环境，恶意页面理论上可监听 postMessage 窃取
+  // token——本机制属纵深防御，不构成对恶意页面的密码学保障。
+  const BRIDGE_TOKEN = (typeof crypto !== 'undefined' && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`;
+
+  const BRIDGE_SOURCE = 'douyin-live-capture';
+  const BRIDGE_PEER_TAG = 'douyin-live-capture:bridge';
+
+  /** 统一发往 bridge 的出口：自动附带 source 与 token */
+  function postToBridge(payload) {
+    window.postMessage({ ...payload, source: BRIDGE_SOURCE, token: BRIDGE_TOKEN }, '*');
+  }
+
+  // 响应 bridge 的 token 请求：bridge 可能晚于本脚本注入（background 补注入场景），
+  // 错过启动时的 announce，因此允许它随时主动索取。
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.source !== BRIDGE_PEER_TAG || msg.type !== '__token_request__') return;
+    postToBridge({ type: '__token_announce__' });
+  });
+
+  // 启动时主动 announce 一次（覆盖 bridge 已先就绪的场景）
+  postToBridge({ type: '__token_announce__' });
+
+
   function sendToBridge(result) {
     if (!result || result.type === 'unknown') return;
     // 不再因 liveEnded 硬停发：下播后页面连接会自然断开，消息自然停止；
@@ -310,24 +339,23 @@
     // 只有真实变化才发，避免 SPA 中 pathname 抖动造成反复清空。
     if (roomId && roomId !== lastSentRoomId) {
       lastSentRoomId = roomId;
-      window.postMessage({
-        source: 'douyin-live-capture',
+      liveEnded = false; // 新房间 = 新直播会话，重置下播标记（否则换房后下播检测失效）
+      postToBridge({
         roomId,
         type: '__room_switch__',
         ts: Date.now(),
-      }, '*');
+      });
     } else if (!roomId) {
       // pathname 无房间号（如中间态）：不更新 lastSentRoomId，待恢复后再判定
     }
 
-    window.postMessage({
-      source: 'douyin-live-capture',
+    postToBridge({
       roomId,
       type:    result.type,
       data:    result.data,
       _id:     result._id,
       ts:      Date.now(),
-    }, '*');
+    });
   }
 
   // ========== PushFrame 处理（WebSocket 通道）==========
@@ -418,6 +446,8 @@
 
   /** Hook fetch — 截获 webcast/im/fetch 响应 */
   function hookFetch() {
+    // 幂等守卫：防 __dyCaptureHooked 失效重跑时对已包装的 fetch 二次包装
+    if (typeof window.fetch === 'function' && window.fetch.__douyinHooked) return;
     const origFetch = window.fetch;
     window.fetch = function (...args) {
       const url = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url);
@@ -432,6 +462,7 @@
         return resp;
       });
     };
+    window.fetch.__douyinHooked = true;
   }
 
   /** Hook WebSocket — 原型链级别拦截，覆盖所有已存在和未来的实例 */
@@ -445,8 +476,10 @@
       if (type === 'message') {
         const self = this;
         return origProtoAE.call(this, type, function (event) {
-          try { listener.call(self, event); } catch (e) {}
+          // 先采集再调用页面回调：即使页面回调抛错采集也不丢，
+          // 且异常自然抛出（与原生行为一致），不再吞掉页面自身的错误处理
           processWSEvent(event);
+          return listener.call(self, event);
         }, options);
       }
       return origProtoAE.call(this, type, listener, options);
@@ -464,8 +497,8 @@
           if (fn && !this.__douyin_onmessageHooked) {
             this.__douyin_onmessageHooked = true;
             this.addEventListener('message', function (event) {
-              try { fn.call(this, event); } catch (e) {}
               processWSEvent(event);
+              fn.call(this, event);
             });
           }
         },

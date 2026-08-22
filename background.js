@@ -1,5 +1,5 @@
 /**
- * background.js — Service Worker (v0.4.4)
+ * background.js — Service Worker (v0.4.6)
  *
  * 纯中转层，不持有任何业务数据（数据在 bridge 跟随页面存活）。
  *
@@ -93,8 +93,14 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 
 // bridge 的增量消息 → 转给在线 popup
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, sender) => {
   if (msg && msg.source === 'douyin-live-capture' && msg.delta && popupPort) {
+    // 来源校验：只转发抖音直播域 tab 的 bridge 消息，防其它来源伪造 delta
+    const url = (sender && sender.tab && sender.tab.url) || '';
+    if (!/^https?:\/\/(live\.douyin\.com|www\.douyin\.com)\//.test(url)) {
+      console.warn('[DouyinLiveCapture] dropped delta from unexpected sender:', url || '(no url)');
+      return;
+    }
     try {
       popupPort.postMessage({ cmd: 'delta', msg: msg.delta });
     } catch (e) { /* port 失效，忽略 */ }
