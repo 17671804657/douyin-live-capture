@@ -21,6 +21,9 @@ OPTIMIZATION.md
 # WorkBuddy 工作区记忆
 .workbuddy/
 
+# ZCode CLI 会话产物
+.zcode/
+
 # 浏览器调试残留（CDP 诊断产生的 profile、日志、调试脚本，数 GB）
 edge_dbg/
 edge_profile/
