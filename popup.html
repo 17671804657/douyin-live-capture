@@ -15,8 +15,8 @@
       <span class="brand-ver" id="extVersion"></span>
     </div>
     <div class="header-right">
-      <span class="conn"><span id="statusDot" class="dot dot-offline"></span><span id="statusText">等待连接</span></span>
-      <span class="live-pill"><i></i>LIVE</span>
+      <span class="conn" data-state="offline"><span id="statusDot" class="dot dot-offline"></span><span id="statusText">等待连接</span></span>
+      <span class="live-pill hidden"><i></i>LIVE</span>
     </div>
   </div>
 
@@ -26,7 +26,7 @@
     <span class="ft">牌 ≥ <input id="filterFansLevel" type="number" min="0" max="999" value="0"></span>
     <span id="filterHint" class="ft-hint"></span>
     <span class="spacer"></span>
-    <button id="btnPause" class="tb-btn" title="暂停/恢复">暂停</button>
+    <button id="btnPause" class="tb-btn" title="暂停显示（后台继续记录）">暂停</button>
     <button id="btnExport" class="tb-btn primary" title="导出当前视图为 CSV">导出</button>
   </div>
 
@@ -40,6 +40,7 @@
         <span class="hl">显示 <b id="danmuShown">0</b></span>
         <span>屏蔽 <b id="danmuHidden">0</b></span>
       </div>
+      <button id="jumpNew" class="jump-new hidden" title="跳到最新消息">↓ 新消息</button>
       <div id="danmuList">
         <div class="empty-state">
           <div class="empty-icon">

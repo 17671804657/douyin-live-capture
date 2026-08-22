@@ -1,13 +1,15 @@
 /**
- * popup.js v0.4.6 — 会话级实时分析面板
+ * popup.js v0.4.7 — 会话级实时分析面板
  *
  * 架构：通过 chrome.runtime.connect('popup') 与 background 建立 port，
  * 实时接收采集消息。全部数据保存在内存，popup 关闭即清空。
  *
  * 功能：
  *   - 弹幕流：实时显示 + 按等级屏蔽（仅隐藏显示，统计/导出仍含全量）
- *   - 礼物流水：总览 / 分类 / 用户排行 / 时间趋势
+ *     智能自动滚动（上翻不打扰，浮标提示新消息）
+ *   - 礼物流水：总览 / 分类 / 用户排行 / 时间趋势（大数紧凑格式）
  *   - CSV 导出（UTF-8 BOM 防 Excel 中文乱码）
+ *   - 暂停只冻结渲染，统计与导出继续基于全量数据
  *   - 连接状态机：黄灯（连接中/重试中）/ 绿灯 / 红灯，
  *     snapshot 失败退避重试（最多 8 次），delta 到达自愈恢复绿灯
  */
@@ -97,6 +99,19 @@ function minuteKey(ts) {
 /** 整数加千分位 */
 function fmtNum(n) {
   return Number(n || 0).toLocaleString('en-US');
+}
+
+/** 大数紧凑格式（stat-card 等窄容器用）：1.2万 / 3.5亿，完整值看 title */
+function fmtNumCompact(n) {
+  const v = Number(n || 0);
+  if (v >= 1e8) return trimZero(v / 1e8) + '亿';
+  if (v >= 1e4) return trimZero(v / 1e4) + '万';
+  return fmtNum(v);
+}
+
+/** 保留 1 位小数并去掉尾零：12.0 → 12，12.34 → 12.3 */
+function trimZero(v) {
+  return (Math.round(v * 10) / 10).toString();
 }
 
 // ========== 屏蔽规则 ==========
@@ -199,7 +214,7 @@ function handleMessage(envelope) {
       renderGiftTables();
       return;
     }
-    if (paused) return;
+    // 暂停只冻结渲染，不丢数据：统计/导出始终基于全量
     if (msg.type === 'chat') applyChat(msg);
     else if (msg.type === 'gift') applyGift(msg);
     return;
@@ -238,8 +253,8 @@ function applyChat(msg) {
   };
   danmuList.push(record);
 
-  // 增量渲染（节流到 rAF）
-  scheduleDanmuRender();
+  // 增量渲染（节流到 rAF，暂停时冻结）
+  if (!paused) scheduleDanmuRender();
   updateDanmuCounters();
 }
 
@@ -300,8 +315,10 @@ function applyGift(msg) {
   m.count += inc;
   m.diamond += diamondTotal;
 
-  updateGiftOverview();
-  scheduleGiftTableRefresh();
+  if (!paused) {
+    updateGiftOverview();
+    scheduleGiftTableRefresh();
+  }
 }
 
 // ========== 弹幕渲染 ==========
@@ -318,13 +335,38 @@ function scheduleDanmuRender() {
 // 增量渲染：每次只追加"尚未渲染过"的部分
 let danmuRenderedIndex = 0;
 
+// 未读新消息计数（用户上翻离开底部期间累计，回到底部后清零）
+let pendingNewCount = 0;
+
+/** 判断弹幕列表是否贴近底部（新消息到达时是否适合自动滚动） */
+function isNearBottom() {
+  const list = $('#danmuList');
+  return list.scrollHeight - list.scrollTop - list.clientHeight < 60;
+}
+
+/** 更新"↓ 新消息"浮标 */
+function updateJumpPill() {
+  const pill = $('#jumpNew');
+  if (!pill) return;
+  if (pendingNewCount > 0) {
+    pill.textContent = `↓ 新消息 ${fmtNum(pendingNewCount)}`;
+    pill.classList.remove('hidden');
+  } else {
+    pill.classList.add('hidden');
+  }
+}
+
 function flushDanmuRender() {
-  // 仅在弹幕流标签可见时实际写 DOM，切回时重建
+  if (paused) return; // 暂停冻结渲染（恢复时由 rebuildDanmuView 重建）
   const list = $('#danmuList');
   // 移除空状态占位
   if (danmuList.length > 0 && list.querySelector('.empty-state')) {
     list.innerHTML = '';
   }
+
+  // 自动滚动只发生在"本来就在底部附近"时；用户上翻阅读历史则不打扰，
+  // 改为浮标提示有新消息
+  const stick = isNearBottom();
 
   const frag = document.createDocumentFragment();
   let appended = 0;
@@ -344,7 +386,13 @@ function flushDanmuRender() {
     while (list.children.length > DANMU_DOM_LIMIT) {
       list.firstChild.remove();
     }
-    list.scrollTop = list.scrollHeight;
+    if (stick) {
+      list.scrollTop = list.scrollHeight;
+      pendingNewCount = 0;
+    } else {
+      pendingNewCount += appended;
+    }
+    updateJumpPill();
   }
 }
 
@@ -414,15 +462,23 @@ function rebuildDanmuView() {
   // 游标指向"已渲染末尾"：flushDanmuRender 从 total 继续追加新消息，
   // 避免从 startIdx 重渲染导致同一批弹幕在 DOM 中重复出现（双倍显示）。
   danmuRenderedIndex = total;
+  pendingNewCount = 0;
+  updateJumpPill();
   updateDanmuCounters();
 }
 
 // ========== 礼物渲染 ==========
 
 function updateGiftOverview() {
-  $('#giftTotalDiamond').textContent = fmtNum(giftStats.totalDiamond);
-  $('#giftTotalCount').textContent = fmtNum(giftStats.totalGiftCount);
-  $('#giftSenders').textContent = fmtNum(giftStats.giftSenders.size);
+  // 大数用紧凑格式防溢出卡片，完整千分位数值放 title 悬浮查看
+  const setCard = (id, v) => {
+    const el = $(id);
+    el.textContent = fmtNumCompact(v);
+    el.title = fmtNum(v);
+  };
+  setCard('#giftTotalDiamond', giftStats.totalDiamond);
+  setCard('#giftTotalCount', giftStats.totalGiftCount);
+  setCard('#giftSenders', giftStats.giftSenders.size);
 
   // 总览区有数据时隐藏其 empty-state
   const overviewEmpty = $('#pane-giftOverview .empty-state');
@@ -703,16 +759,28 @@ async function doConnect() {
 function setStatus(state, text) {
   const dot = $('#statusDot');
   const txt = $('#statusText');
+  const conn = $('.conn');
+  const live = $('.live-pill');
+  let key;
   if (state === true) {
     dot.className = 'dot dot-live';
     txt.textContent = text || '已连接';
+    key = 'live';
   } else if (state === 'pending') {
     dot.className = 'dot dot-pending';
     txt.textContent = text || '连接中...';
+    key = 'pending';
   } else {
     dot.className = 'dot dot-offline';
     txt.textContent = text || '未连接';
+    key = 'offline';
   }
+  // 胶囊整体随状态着色（此前写死绿色，红灯时仍是绿胶囊）
+  conn.dataset.state = key;
+  // 长文案（重试原因等）悬浮可看全文，不撑爆头部
+  txt.title = txt.textContent;
+  // LIVE 徽章只在真实连接时显示
+  live.classList.toggle('hidden', key !== 'live');
 }
 
 // ========== 事件绑定 ==========
@@ -743,12 +811,35 @@ document.querySelectorAll('.tab').forEach(t => {
   t.addEventListener('click', () => switchTab(t.dataset.tab));
 });
 
-// 暂停/恢复
+// 暂停/恢复（只冻结渲染，后台继续记录）
 $('#btnPause').addEventListener('click', () => {
   paused = !paused;
   const btn = $('#btnPause');
   btn.textContent = paused ? '已暂停' : '继续';
+  btn.title = paused ? '恢复显示' : '暂停显示（后台继续记录）';
   btn.classList.toggle('paused', paused);
+  if (!paused) {
+    // 恢复时把暂停期间积累的数据一次性补上
+    rebuildDanmuView();
+    updateGiftOverview();
+    renderGiftTables();
+  }
+});
+
+// 弹幕列表滚动：回到接近底部时清掉"新消息"浮标
+$('#danmuList').addEventListener('scroll', () => {
+  if (isNearBottom() && pendingNewCount > 0) {
+    pendingNewCount = 0;
+    updateJumpPill();
+  }
+});
+
+// "↓ 新消息"浮标：点击跳回底部
+$('#jumpNew').addEventListener('click', () => {
+  const list = $('#danmuList');
+  list.scrollTop = list.scrollHeight;
+  pendingNewCount = 0;
+  updateJumpPill();
 });
 
 // 导出（按当前标签分发）
