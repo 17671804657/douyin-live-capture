@@ -321,6 +321,20 @@ body {
   border: 1px solid var(--line);
   border-radius: var(--r-lg);
   flex-shrink: 0;
+  position: relative; /* 滑动指示器的定位基准 */
+}
+
+/* 滑动指示器：一块白底随 active tab 左右平移。
+ * 只过渡 transform（合成层，无重绘）；translateX 百分比基于自身宽度
+ * （= 单个 tab 宽度，5 个 tab 等分无 gap，index*100% 恰好对齐）。 */
+.tab-indicator {
+  position: absolute;
+  top: 6px; bottom: 6px; left: 6px;
+  width: calc((100% - 12px) / 5);
+  background: var(--text);
+  border-radius: var(--r-md);
+  transition: transform .25s cubic-bezier(.3,.7,.3,1);
+  will-change: transform;
 }
 
 /* 底部 Tab 复用 .tab 类，但覆盖为纵向图标+文字 */
@@ -331,10 +345,13 @@ body {
   font-size: 10px; font-weight: 600; color: var(--text-3);
   background: transparent; border: none; border-radius: var(--r-md);
   cursor: pointer; white-space: nowrap; user-select: none;
-  transition: all .15s ease;
+  transition: color .15s ease;
+  position: relative; z-index: 1; /* 盖在指示器上方 */
 }
-#tabbar .tab:hover { color: var(--text); background: var(--card-2); }
-#tabbar .tab.active { color: var(--bg); background: var(--text); }
+#tabbar .tab:hover { color: var(--text); }
+/* active 只换文字色（白底由指示器提供）；hover 不刷底色防深字压深底 */
+#tabbar .tab.active,
+#tabbar .tab.active:hover { color: var(--bg); }
 
 .tab-ico { width: 20px; height: 20px; display: flex; align-items: center; justify-content: center; }
 .tab-ico svg { width: 19px; height: 19px; }

@@ -165,7 +165,7 @@ async function main() {
     'content.js 注入 (ready. room=)': captureLogs.some((l) => l.text.includes('ready. room=')),
     '三组 hook 安装': ['XHR prototype hooked', 'WebSocket prototype hooked'].every((k) => captureLogs.some((l) => l.text.includes(k))),
     'bridge.js 注入': captureLogs.some((l) => l.text.includes('bridge session store ready')),
-    'popup 版本正确': popup.version === 'v0.4.7',
+    'popup 版本正确': popup.version === 'v0.4.8',
     'popup 已连接 (绿灯)': /dot-live/.test(popup.statusDot || ''),
     '弹幕数据流入': Number((popup.danmuCount || '0').replace(/,/g, '')) > 0,
   };

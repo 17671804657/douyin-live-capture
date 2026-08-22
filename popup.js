@@ -1,5 +1,5 @@
 /**
- * popup.js v0.4.7 — 会话级实时分析面板
+ * popup.js v0.4.8 — 会话级实时分析面板
  *
  * 架构：通过 chrome.runtime.connect('popup') 与 background 建立 port，
  * 实时接收采集消息。全部数据保存在内存，popup 关闭即清空。
@@ -8,7 +8,9 @@
  *   - 弹幕流：实时显示 + 按等级屏蔽（仅隐藏显示，统计/导出仍含全量）
  *     智能自动滚动（上翻不打扰，浮标提示新消息）
  *   - 礼物流水：总览 / 分类 / 用户排行 / 时间趋势（大数紧凑格式）
- *   - CSV 导出（UTF-8 BOM 防 Excel 中文乱码）
+ *   - CSV 导出（UTF-8 BOM 防 Excel 中文乱码）：
+ *     弹幕视图导全量弹幕明细；分类/排行/趋势视图导全量礼物流水明细；
+ *     总览视图无导出（按钮隐藏）
  *   - 暂停只冻结渲染，统计与导出继续基于全量数据
  *   - 连接状态机：黄灯（连接中/重试中）/ 绿灯 / 红灯，
  *     snapshot 失败退避重试（最多 8 次），delta 到达自愈恢复绿灯
@@ -38,6 +40,10 @@ let giftStats = {
   byUser: new Map(),       // uid      -> { nickname, count, diamond }
   byMinute: new Map(),     // minuteTs -> { count, diamond }
 };
+
+// 礼物流水明细（逐笔）：分类/排行/趋势导出的数据源——
+// 屏幕上展示的是聚合摘要，导出给的是全量明细（聚合可在 Excel 重算）。
+let giftLog = [];
 
 // UI 状态
 let paused = false;
@@ -224,6 +230,7 @@ function handleMessage(envelope) {
 /** 清空 popup 内存（用于快照重建） */
 function resetData() {
   danmuList.length = 0;
+  giftLog.length = 0;
   danmuHiddenCount = 0;
   giftStats.totalDiamond = 0;
   giftStats.totalGiftCount = 0;
@@ -289,6 +296,19 @@ function applyGift(msg) {
   lastComboCount.set(comboKey, count);
 
   const diamondTotal = inc * diamond;
+
+  // 逐笔流水：连击帧按"当帧增量"记录（件数/钻石），同时保留帧原始字段便于核对
+  giftLog.push({
+    ts,
+    nickname,
+    uid,
+    giftName,
+    count,            // 帧内 repeat_count（连击累计件数）
+    combo,            // 连击序号
+    diamond,          // 单件钻石价
+    incCount: inc,    // 本帧增量件数（连击差值）
+    incDiamond: diamondTotal,  // 本帧增量钻石
+  });
 
   // 总览
   giftStats.totalDiamond += diamondTotal;
@@ -590,37 +610,16 @@ function exportDanmu() {
   downloadCsv(`弹幕记录-${stamp()}.csv`, rows);
 }
 
-function exportGiftOverview() {
-  const rows = [['指标', '数值']];
-  rows.push(['钻石总额', giftStats.totalDiamond]);
-  rows.push(['礼物件数', giftStats.totalGiftCount]);
-  rows.push(['送礼人数', giftStats.giftSenders.size]);
-  downloadCsv(`礼物总览-${stamp()}.csv`, rows);
-}
-
-function exportGiftByGift() {
-  const totalDiamond = giftStats.totalDiamond || 1;
-  const rows = [['礼物名', '件数', '钻石', '占比%']];
-  for (const [name, g] of [...giftStats.byGift.entries()].sort((a, b) => b[1].diamond - a[1].diamond)) {
-    rows.push([name, g.count, g.diamond, (g.diamond / totalDiamond * 100).toFixed(1)]);
+/** 礼物流水明细：逐笔全量导出（含连击帧与增量），聚合可据此在 Excel 重算 */
+function exportGiftLog() {
+  const rows = [['时间', '昵称', 'UID', '礼物名', '件数', '连击序号', '单件钻石', '增量件数', '增量钻石']];
+  for (const g of giftLog) {
+    rows.push([
+      fmtTime(g.ts), g.nickname, g.uid, g.giftName,
+      g.count, g.combo, g.diamond, g.incCount, g.incDiamond,
+    ]);
   }
-  downloadCsv(`礼物分类-${stamp()}.csv`, rows);
-}
-
-function exportGiftByUser() {
-  const rows = [['排名', '昵称', 'UID', '件数', '钻石']];
-  [...giftStats.byUser.entries()]
-    .sort((a, b) => b[1].diamond - a[1].diamond)
-    .forEach(([uid, u], i) => rows.push([i + 1, u.nickname, uid, u.count, u.diamond]));
-  downloadCsv(`送礼排行-${stamp()}.csv`, rows);
-}
-
-function exportGiftByTime() {
-  const rows = [['时间', '件数', '钻石']];
-  for (const [mk, m] of [...giftStats.byMinute.entries()].sort((a, b) => a[0] - b[0])) {
-    rows.push([fmtMinute(mk), m.count, m.diamond]);
-  }
-  downloadCsv(`礼物趋势-${stamp()}.csv`, rows);
+  downloadCsv(`礼物流水-${stamp()}.csv`, rows);
 }
 
 function stamp() {
@@ -638,6 +637,9 @@ const TAB_LABEL = {
   giftByTime: '时间趋势',
 };
 
+// Tab 顺序：驱动底部滑动指示器的平移量
+const TAB_ORDER = ['danmu', 'giftOverview', 'giftByGift', 'giftByUser', 'giftByTime'];
+
 function switchTab(tab) {
   activeTab = tab;
   document.querySelectorAll('.tab').forEach(t => {
@@ -647,6 +649,21 @@ function switchTab(tab) {
     p.classList.toggle('active', p.id === `pane-${tab}`);
   });
   $('#tabHint').textContent = `当前：${TAB_LABEL[tab]}`;
+
+  // 滑动指示器平移到当前 tab（translateX 基于指示器自身宽度 = 单 tab 宽）
+  const idx = TAB_ORDER.indexOf(tab);
+  if (idx >= 0) $('.tab-indicator').style.transform = `translateX(${idx * 100}%)`;
+
+  // 导出按钮按视图显隐/换说明（总览无导出；礼物视图导流水明细；弹幕导全量弹幕）
+  const btnExport = $('#btnExport');
+  if (tab === 'giftOverview') {
+    btnExport.style.display = 'none';
+  } else {
+    btnExport.style.display = '';
+    btnExport.title = (tab === 'danmu')
+      ? '导出全部弹幕记录 CSV（含被屏蔽，非仅可见 300 条）'
+      : '导出全部礼物流水明细 CSV（逐笔记录，非屏幕上的汇总表）';
+  }
 
   // 切到礼物表时立即刷新一次
   if (tab !== 'danmu') renderGiftTables();
@@ -842,15 +859,10 @@ $('#jumpNew').addEventListener('click', () => {
   updateJumpPill();
 });
 
-// 导出（按当前标签分发）
+// 导出（弹幕视图 → 弹幕明细；礼物视图 → 流水明细；总览视图无导出，按钮已隐藏）
 $('#btnExport').addEventListener('click', () => {
-  switch (activeTab) {
-    case 'danmu':       exportDanmu(); break;
-    case 'giftOverview':exportGiftOverview();break;
-    case 'giftByGift':  exportGiftByGift();break;
-    case 'giftByUser':  exportGiftByUser();break;
-    case 'giftByTime':  exportGiftByTime();break;
-  }
+  if (activeTab === 'danmu') exportDanmu();
+  else exportGiftLog();
 });
 
 // ========== 启动 ==========

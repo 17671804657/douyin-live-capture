@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "抖音直播数据捕获",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "description": "实时捕获抖音直播间弹幕、礼物、进出、点赞、关注、下播通知等完整数据",
   "permissions": ["storage", "tabs", "scripting"],
   "host_permissions": ["*://live.douyin.com/*", "*://www.douyin.com/*"],
