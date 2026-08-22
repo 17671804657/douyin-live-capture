@@ -1,16 +1,16 @@
 name: Build Extension
 
-# 触发条件：推送到 main + 打 v 开头的 tag
+# 推送到 main 即构建并发布 Release（tag 由 release action 按 manifest 版本号自动创建）
+#
+# 注意：不能用「main 推送 → 用 GITHUB_TOKEN 打 tag → tag 再触发本 workflow」的两段式，
+# GitHub 会忽略 GITHUB_TOKEN 产生的事件（防递归），tag 构建永远不会被触发。
 on:
   push:
     branches: [main]
-    tags: ['v*']
-  workflow_dispatch:   # 允许手动触发
+  workflow_dispatch:
 
 jobs:
-  # 推送 main 时自动按 manifest.json 版本号打 tag（tag 会再次触发本 workflow 走 Release 流程）
-  auto-tag:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/main')
+  build:
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -23,25 +23,6 @@ jobs:
         run: |
           VERSION=$(python3 -c "import json;print(json.load(open('manifest.json'))['version'])")
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
-      - name: 打 tag（不存在时）
-        run: |
-          TAG="v${{ steps.version.outputs.version }}"
-          if git ls-remote --exit-code --tags origin "$TAG" >/dev/null 2>&1; then
-            echo "tag $TAG 已存在，跳过"
-          else
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "$TAG" -m "Release $TAG"
-            git push origin "$TAG"
-            echo "已创建并推送 tag $TAG"
-          fi
-
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - name: 检出代码
-        uses: actions/checkout@v4
 
       - name: 安装 Chrome
         run: |
@@ -57,11 +38,13 @@ jobs:
       - name: 上传 Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: douyin-live-capture
+          name: douyin-live-capture-v${{ steps.version.outputs.version }}
           path: dist/*
 
-      - name: 发布 Release（仅打 tag 时）
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: 发布 Release
+        # tag 不存在时自动在当前 commit 创建；同名 Release 已存在则更新其资产
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: v${{ steps.version.outputs.version }}
           files: dist/*
